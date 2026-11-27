@@ -42,6 +42,7 @@ class UserPreferencesRepository(context: Context) {
         val UPDATE_MIRROR_PREFIX = stringPreferencesKey("update_mirror_prefix")
         val IGNORED_UPDATE_TAG = stringPreferencesKey("ignored_update_tag")
         val SEEDED_ONCE = booleanPreferencesKey("seeded_once")
+        val DEFAULT_CURVE_MIGRATED_V52 = booleanPreferencesKey("default_curve_migrated_v52")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -51,7 +52,7 @@ class UserPreferencesRepository(context: Context) {
             palette = prefs[Keys.THEME_PALETTE]?.let { runCatching { AppThemePalette.valueOf(it) }.getOrNull() }
                 ?: AppThemePalette.AURORA,
             curveStyle = prefs[Keys.CURVE_STYLE]?.let { runCatching { WaveCurveStyle.valueOf(it) }.getOrNull() }
-                ?: WaveCurveStyle.HORIZON_ARC,
+                ?: WaveCurveStyle.ORGANIC_HILLS,
             orientationMode = prefs[Keys.ORIENTATION_MODE]?.let {
                 runCatching { TimelineOrientationMode.valueOf(it) }.getOrNull()
             } ?: TimelineOrientationMode.AUTO,
@@ -78,6 +79,18 @@ class UserPreferencesRepository(context: Context) {
 
     suspend fun markSeeded() {
         dataStore.edit { it[Keys.SEEDED_ONCE] = true }
+    }
+
+    suspend fun migrateDefaultCurveToOrganicHillsOnce() {
+        dataStore.edit { prefs ->
+            if (prefs[Keys.DEFAULT_CURVE_MIGRATED_V52] != true) {
+                val existing = prefs[Keys.CURVE_STYLE]
+                if (existing == null || existing == WaveCurveStyle.HORIZON_ARC.name) {
+                    prefs[Keys.CURVE_STYLE] = WaveCurveStyle.ORGANIC_HILLS.name
+                }
+                prefs[Keys.DEFAULT_CURVE_MIGRATED_V52] = true
+            }
+        }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {

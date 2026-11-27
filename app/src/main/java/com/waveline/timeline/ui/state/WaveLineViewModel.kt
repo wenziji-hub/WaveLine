@@ -187,6 +187,7 @@ class WaveLineViewModel(
 
     init {
         viewModelScope.launch {
+            preferencesRepository.migrateDefaultCurveToOrganicHillsOnce()
             repository.ensureSeedDataIfFirstLaunch()
         }
         viewModelScope.launch {

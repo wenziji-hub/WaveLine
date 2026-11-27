@@ -1180,7 +1180,10 @@ private fun LongSpanHorizonStrip(
                         modifier = Modifier.widthIn(max = 78.dp)
                     )
                     LinearProgressIndicator(
-                        progress = { arc.progressFraction },
+                        progress = {
+                            if (arc.isInProgress) arc.progressFraction.coerceAtLeast(0.05f)
+                            else arc.progressFraction
+                        },
                         color = catColor,
                         trackColor = catColor.copy(alpha = 0.18f),
                         modifier = Modifier

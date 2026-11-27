@@ -99,6 +99,28 @@ object UrgencyCalculator {
         return ((nowMillis - startMillis).toFloat() / total.toFloat()).coerceIn(0f, 1f)
     }
 
+    /**
+     * Human-friendly progress label for focused long-span checkpoint tags.
+     * Never misleads users with "0%" when a multi-week task has already started!
+     */
+    fun formatSpanProgressLabel(
+        startMillis: Long,
+        deadlineMillis: Long,
+        nowMillis: Long,
+        isCompleted: Boolean
+    ): String {
+        if (isCompleted) return "已完成"
+        if (nowMillis < startMillis) return "未开始"
+        if (nowMillis >= deadlineMillis) return "已逾期"
+        val total = (deadlineMillis - startMillis).coerceAtLeast(1L)
+        val rawPct = ((nowMillis - startMillis).toDouble() / total.toDouble()) * 100.0
+        return if (rawPct < 1.0) {
+            "进行中 <1%"
+        } else {
+            "进行中 ${rawPct.toInt().coerceIn(1, 99)}%"
+        }
+    }
+
     fun formatCountdown(
         targetMillis: Long,
         nowMillis: Long,

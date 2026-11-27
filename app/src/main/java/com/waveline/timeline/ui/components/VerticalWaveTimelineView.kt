@@ -53,7 +53,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -95,6 +97,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -132,11 +135,100 @@ import kotlin.math.roundToInt
 
 private const val V_MIN_ZOOM = 0.62f
 private const val V_MAX_ZOOM = 1.85f
-private val V_BEAK_WIDTH_DP = 7.dp
 
 private class VerticalZoomAnchorHolder {
     var pendingAnchor: VerticalZoomAnchor? = null
     var pendingViewportY: Float = 0f
+}
+
+private data class VMeasuredLabel(
+    val text: String,
+    val widthPx: Float,
+    val heightPx: Float
+)
+
+private data class PremeasuredVerticalTexts(
+    val regularDurations: Map<Long, VMeasuredLabel>,
+    val portalStarts: Map<Long, VMeasuredLabel>,
+    val portalEnds: Map<Long, VMeasuredLabel>,
+    val dayWidthsPx: Map<Int, Float>,
+    val nowFull: VMeasuredLabel,
+    val nowCompact: VMeasuredLabel
+)
+
+private enum class VerticalCardTier {
+    COMPACT,
+    STANDARD,
+    HERO
+}
+
+@Immutable
+private data class VerticalSingleCardModel(
+    val key: String,
+    val columnIndex: Int,
+    val taskId: Long,
+    val title: String,
+    val timeClockOnly: String,
+    val shortTypeLabel: String,
+    val countdownText: String,
+    val categoryName: String?,
+    val categoryColorArgb: Long,
+    val isStart: Boolean,
+    val isPaired: Boolean,
+    val isCompleted: Boolean,
+    val isDimmed: Boolean,
+    val urgency: TaskUrgency,
+    val completedSubtasks: Int,
+    val totalSubtasks: Int,
+    val isFocused: Boolean,
+    val tier: VerticalCardTier,
+    val heightDp: Dp
+)
+
+@Immutable
+private data class VerticalGroupRowModel(
+    val taskId: Long,
+    val title: String,
+    val shortTypeLabel: String,
+    val countdownText: String,
+    val categoryName: String?,
+    val categoryColorArgb: Long,
+    val isStart: Boolean,
+    val isCompleted: Boolean,
+    val isDimmed: Boolean
+)
+
+@Immutable
+private data class VerticalGroupCardModel(
+    val key: String,
+    val columnIndex: Int,
+    val clockOnly: String,
+    val totalNodeCount: Int,
+    val allDimmed: Boolean,
+    val anyFocused: Boolean,
+    val rows: List<VerticalGroupRowModel>,
+    val heightDp: Dp
+)
+
+@Immutable
+private sealed interface VerticalColumnCardModel {
+    val key: String
+    val columnIndex: Int
+    val heightDp: Dp
+
+    @Immutable
+    data class Single(val data: VerticalSingleCardModel) : VerticalColumnCardModel {
+        override val key: String get() = data.key
+        override val columnIndex: Int get() = data.columnIndex
+        override val heightDp: Dp get() = data.heightDp
+    }
+
+    @Immutable
+    data class Group(val data: VerticalGroupCardModel) : VerticalColumnCardModel {
+        override val key: String get() = data.key
+        override val columnIndex: Int get() = data.columnIndex
+        override val heightDp: Dp get() = data.heightDp
+    }
 }
 
 private data class CachedVerticalBridgeDraw(
@@ -166,6 +258,7 @@ private data class CachedVerticalPortalDraw(
     val focusedNowPt: Offset?
 )
 
+@Immutable
 private data class PlacedVerticalNowBadge(
     val center: GeoPoint,
     val label: String,
@@ -173,6 +266,7 @@ private data class PlacedVerticalNowBadge(
     val h: Float
 )
 
+@Immutable
 private data class PlacedVerticalMicroPill(
     val key: String,
     val label: String,
@@ -190,7 +284,7 @@ private data class VerticalStageCache(
     val flowResolution: VerticalFlowResolution,
     val columnYsPx: List<Float>,
     val columnXsPx: List<Float>,
-    val columnHeightsPx: List<Float>,
+    val cardTopsPx: IntArray,
     val nowXPx: Float,
     val nowYPx: Float,
     val totalHeightPx: Float,
@@ -204,9 +298,9 @@ private data class VerticalStageCache(
 )
 
 /**
- * Refined v5.1.0 Portrait Vertical Curve Timeline:
- * - Zero-recomposition draw-phase animations, cached GPU paths & viewport culling (locked 120fps)
- * - Exact focal-anchored pinch & button zoom (pinned card/gap stays stationary while stretching up & down)
+ * Refined v5.2.0 Portrait Vertical Curve Timeline:
+ * - Locked 120fps pinch & button zoom: 0 card recompositions, 0 card re-measures, 0 TextMeasurer calls during zoom!
+ * - Exact focal-anchored zooming across dynamic non-linear column heights
  * - Silky luminous pure-sine rainbow arches aligned pixel-accurately to the horizontal NOW line
  * - Clean border-framed right editorial cards (NO left vertical accent bars!)
  */
@@ -233,8 +327,10 @@ fun VerticalWaveTimelineView(
     var hasAutoScrolledInitial by remember { mutableStateOf(false) }
 
     var zoomScale by remember { mutableFloatStateOf(1f) }
+    var isZoomInteracting by remember { mutableStateOf(false) }
     var zoomAnimJob by remember { mutableStateOf<Job?>(null) }
     val zoomAnchorHolder = remember { VerticalZoomAnchorHolder() }
+    val settledVPortalLaneDeltaCache = remember { HashMap<Long, Pair<Float, Float>>() }
 
     var previousStyle by remember { mutableStateOf(curveStyle) }
     val morphAnim = remember { Animatable(1f) }
@@ -243,7 +339,7 @@ fun VerticalWaveTimelineView(
             morphAnim.snapTo(0f)
             morphAnim.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 460, easing = FastOutSlowInEasing)
             )
             previousStyle = curveStyle
         }
@@ -256,8 +352,7 @@ fun VerticalWaveTimelineView(
         else -> 0f
     }
 
-    // PERFORMANCE CRITICAL: Keep animations as State<Float>, read ONLY inside Canvas draw blocks!
-    val infiniteTransition = rememberInfiniteTransition(label = "vertical_waveline_v51_kinetic")
+    val infiniteTransition = rememberInfiniteTransition(label = "vertical_waveline_v52_kinetic")
     val pulseProgressState = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
@@ -298,7 +393,6 @@ fun VerticalWaveTimelineView(
         microPillTextStyle.copy(fontFamily = FontFamily.Monospace)
     }
 
-    // Reference updated on each geometry rebuild so pointerInput(Unit) always captures fresh columnYsPx
     val latestColumnYsRef = remember { mutableStateOf<List<Float>>(emptyList()) }
 
     BoxWithConstraints(
@@ -318,36 +412,44 @@ fun VerticalWaveTimelineView(
                     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     var isPinching = false
                     var anchor: VerticalZoomAnchor? = null
-                    do {
-                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                        val pressedCount = event.changes.count { it.pressed }
-                        if (pressedCount >= 2) {
-                            val centroid = event.calculateCentroid(useCurrent = true)
-                            val focalY = if (centroid != Offset.Unspecified) centroid.y else size.height * 0.5f
-                            val zoomChange = event.calculateZoom()
-                            if (!isPinching) {
-                                isPinching = true
-                                zoomAnimJob?.cancel()
-                                anchor = StarBridgeGeometry.captureVerticalZoomAnchor(
-                                    scrollPx = scrollState.value.toFloat(),
-                                    anchorViewportPx = focalY,
-                                    columnYsPx = latestColumnYsRef.value,
-                                    zoom = zoomScale
-                                )
-                            }
-                            if (abs(zoomChange - 1f) > 0.001f) {
-                                val newZoom = (zoomScale * zoomChange).coerceIn(V_MIN_ZOOM, V_MAX_ZOOM)
-                                if (abs(newZoom - zoomScale) > 0.0004f) {
-                                    zoomAnchorHolder.pendingAnchor = anchor
-                                    zoomAnchorHolder.pendingViewportY = focalY
-                                    zoomScale = newZoom
+                    try {
+                        do {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                val centroid = event.calculateCentroid(useCurrent = true)
+                                val focalY = if (centroid != Offset.Unspecified) centroid.y else size.height * 0.5f
+                                val zoomChange = event.calculateZoom()
+                                if (!isPinching) {
+                                    isPinching = true
+                                    isZoomInteracting = true
+                                    zoomAnimJob?.cancel()
+                                    anchor = StarBridgeGeometry.captureVerticalZoomAnchor(
+                                        scrollPx = scrollState.value.toFloat(),
+                                        anchorViewportPx = focalY,
+                                        columnYsPx = latestColumnYsRef.value,
+                                        zoom = zoomScale
+                                    )
                                 }
+                                if (abs(zoomChange - 1f) > 0.001f) {
+                                    val newZoom = (zoomScale * zoomChange).coerceIn(V_MIN_ZOOM, V_MAX_ZOOM)
+                                    if (abs(newZoom - zoomScale) > 0.0004f) {
+                                        zoomAnchorHolder.pendingAnchor = anchor
+                                        zoomAnchorHolder.pendingViewportY = focalY
+                                        zoomScale = newZoom
+                                    }
+                                }
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            } else if (isPinching) {
+                                isPinching = false
+                                isZoomInteracting = false
                             }
-                            event.changes.forEach { if (it.positionChanged()) it.consume() }
-                        } else if (isPinching) {
-                            isPinching = false
+                        } while (event.changes.any { it.pressed })
+                    } finally {
+                        if (isPinching) {
+                            isZoomInteracting = false
                         }
-                    } while (event.changes.any { it.pressed })
+                    }
                 }
             }
     ) {
@@ -355,7 +457,6 @@ fun VerticalWaveTimelineView(
         val viewportWidthPx = with(density) { viewportWidthDp.toPx() }
         val viewportHeightPx = with(density) { maxHeight.toPx() }
         val densityPx = density.density
-        val curveStepPx = max(6f, 2.5f * densityPx)
 
         val timeColumns = remember(layout.timeColumns, layout.nodes) {
             if (layout.timeColumns.isNotEmpty()) layout.timeColumns
@@ -369,34 +470,53 @@ fun VerticalWaveTimelineView(
         val regularVSpans = remember(layout.spanArcs) { layout.spanArcs.filter { !it.isLongSpan } }
         val longVSpans = remember(layout.spanArcs) { layout.spanArcs.filter { it.isLongSpan } }
 
+        // Semantic card heights (independent of zoomScale -> ZERO card re-measures during vertical pinch!)
         val fontScaleFactor = density.fontScale.coerceIn(1f, 1.28f)
-        val isCompactCard = zoomScale < 0.78f
-        val singleCardHeightDp = when {
-            isCompactCard -> (64f * fontScaleFactor).dp
-            zoomScale > 1.25f -> (82f * fontScaleFactor).dp
-            else -> (72f * fontScaleFactor).dp
-        }
-        val groupHeaderHeightDp = (24f * fontScaleFactor).dp
-        val groupRowHeightDp = ((if (isCompactCard) 38f else 43f) * fontScaleFactor).dp
+        val heroCardHeightDp = (78f * fontScaleFactor).dp
+        val standardCardHeightDp = (68f * fontScaleFactor).dp
+        val compactCardHeightDp = (58f * fontScaleFactor).dp
+        val singleCardHeightDp = standardCardHeightDp
+        val groupHeaderHeightDp = (26f * fontScaleFactor).dp
+        val groupRowHeightDp = (42f * fontScaleFactor).dp
         val groupFooterHeightDp = (22f * fontScaleFactor).dp
 
+        fun verticalCardTierFor(node: WaveNodeLayout): VerticalCardTier {
+            val t = node.taskWithDetails.task
+            return when {
+                t.isCompleted || node.isDimmed -> VerticalCardTier.COMPACT
+                focusedTaskId == t.id ||
+                    node.urgency == TaskUrgency.OVERDUE ||
+                    node.urgency == TaskUrgency.CRITICAL ||
+                    node.urgency == TaskUrgency.IN_PROGRESS ||
+                    node.taskWithDetails.totalSubtaskCount > 0 -> VerticalCardTier.HERO
+                else -> VerticalCardTier.STANDARD
+            }
+        }
+
         fun columnCardHeightDp(col: TimeColumnLayout) = if (col.nodes.size <= 1) {
-            singleCardHeightDp
+            val node = col.nodes.firstOrNull()
+            when (if (node != null) verticalCardTierFor(node) else VerticalCardTier.STANDARD) {
+                VerticalCardTier.HERO -> heroCardHeightDp
+                VerticalCardTier.STANDARD -> standardCardHeightDp
+                VerticalCardTier.COMPACT -> compactCardHeightDp
+            }
         } else {
             val visibleRows = min(col.nodes.size, 3)
             val extraFooter = if (col.nodes.size > 3) groupFooterHeightDp else 0.dp
             groupHeaderHeightDp + groupRowHeightDp * visibleRows + extraFooter + 8.dp
         }
+        val columnHeightsPx = remember(timeColumns, fontScaleFactor, density, focusedTaskId) {
+            timeColumns.map { with(density) { columnCardHeightDp(it).toPx() } }
+        }
 
         val zoneId = remember { ZoneId.systemDefault() }
+        val clockFormatter = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA) }
         val nowMinuteBucket = Math.floorDiv(nowMillis, 60_000L)
         val today = remember(nowMinuteBucket, zoneId) {
             Instant.ofEpochMilli(nowMinuteBucket * 60_000L).atZone(zoneId).toLocalDate()
         }
         val nowTimeText = remember(nowMinuteBucket, zoneId) {
-            Instant.ofEpochMilli(nowMinuteBucket * 60_000L)
-                .atZone(zoneId)
-                .format(DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA))
+            Instant.ofEpochMilli(nowMinuteBucket * 60_000L).atZone(zoneId).format(clockFormatter)
         }
         val isNewDayFlags = remember(timeColumns, zoneId) {
             var lastDate: LocalDate? = null
@@ -417,6 +537,115 @@ fun VerticalWaveTimelineView(
             }.toMap()
         }
 
+        // =========================================================================================
+        // TIER 1: PRE-MEASURED VERTICAL TEXT CACHE (NO zoomScale dependency -> 0 TextMeasurer on zoom!)
+        // =========================================================================================
+        val premeasured = remember(layout, nowTimeText, dayLabelsByColIdx, density, textMeasurer) {
+            val pillPadHPx = 5.5f * densityPx
+            val pillPadVPx = 2f * densityPx
+            val pillBorderExtraPx = 2f * densityPx
+            val cache = HashMap<String, VMeasuredLabel>()
+            fun mPill(text: String): VMeasuredLabel = cache.getOrPut(text) {
+                val m = textMeasurer.measure(text, microPillTextStyle)
+                VMeasuredLabel(text, m.size.width + pillPadHPx * 2f + pillBorderExtraPx, m.size.height + pillPadVPx * 2f + pillBorderExtraPx)
+            }
+            val regDurs = HashMap<Long, VMeasuredLabel>(regularVSpans.size)
+            regularVSpans.forEach { arc ->
+                val s = arc.taskWithDetails.task.startTimeMillis ?: return@forEach
+                val e = arc.taskWithDetails.task.deadlineMillis ?: return@forEach
+                regDurs[arc.taskId] = mPill(UrgencyCalculator.formatSpanDuration(s, e))
+            }
+            val pStarts = HashMap<Long, VMeasuredLabel>(longVSpans.size)
+            val pEnds = HashMap<Long, VMeasuredLabel>(longVSpans.size)
+            val endMeasured = mPill("↑ 起点")
+            longVSpans.forEach { arc ->
+                val s = arc.taskWithDetails.task.startTimeMillis ?: return@forEach
+                val e = arc.taskWithDetails.task.deadlineMillis ?: return@forEach
+                pStarts[arc.taskId] = mPill("跨${UrgencyCalculator.formatShortPortalDuration(s, e)} ↓")
+                pEnds[arc.taskId] = endMeasured
+            }
+            val dayWs = HashMap<Int, Float>(dayLabelsByColIdx.size)
+            dayLabelsByColIdx.forEach { (colIdx, pair) ->
+                dayWs[colIdx] = textMeasurer.measure(pair.first, microPillTextStyle).size.width + 20f * densityPx
+            }
+            val nowFullLabel = "此刻 $nowTimeText"
+            val fm = textMeasurer.measure(nowFullLabel, nowMonoStyle)
+            val cm = textMeasurer.measure(nowTimeText, nowMonoStyle)
+            PremeasuredVerticalTexts(
+                regularDurations = regDurs,
+                portalStarts = pStarts,
+                portalEnds = pEnds,
+                dayWidthsPx = dayWs,
+                nowFull = VMeasuredLabel(nowFullLabel, fm.size.width + 18f * densityPx, fm.size.height + 6f * densityPx),
+                nowCompact = VMeasuredLabel(nowTimeText, cm.size.width + 18f * densityPx, cm.size.height + 6f * densityPx)
+            )
+        }
+
+        // =========================================================================================
+        // TIER 2: @Immutable VERTICAL CARD MODELS (NO zoomScale key -> 0 card recompositions!)
+        // =========================================================================================
+        val cardModels = remember(timeColumns, nowMinuteBucket, focusedTaskId, fontScaleFactor) {
+            timeColumns.mapIndexed { idx, col ->
+                val hDp = columnCardHeightDp(col)
+                if (col.nodes.size == 1) {
+                    val node = col.nodes.first()
+                    val task = node.taskWithDetails.task
+                    val cat = node.taskWithDetails.category
+                    val tier = verticalCardTierFor(node)
+                    VerticalColumnCardModel.Single(
+                        VerticalSingleCardModel(
+                            key = node.nodeKey,
+                            columnIndex = idx,
+                            taskId = task.id,
+                            title = task.title,
+                            timeClockOnly = Instant.ofEpochMilli(node.timestampMillis).atZone(zoneId).format(clockFormatter),
+                            shortTypeLabel = node.nodeType.shortLabel,
+                            countdownText = UrgencyCalculator.formatCountdown(node.timestampMillis, nowMillis, node.nodeType, task.isCompleted),
+                            categoryName = cat?.name,
+                            categoryColorArgb = cat?.colorHex ?: 0xFF38BDF8L,
+                            isStart = node.nodeType == TimelineNodeType.START,
+                            isPaired = node.isPaired,
+                            isCompleted = task.isCompleted,
+                            isDimmed = node.isDimmed,
+                            urgency = node.urgency,
+                            completedSubtasks = node.taskWithDetails.completedSubtaskCount,
+                            totalSubtasks = node.taskWithDetails.totalSubtaskCount,
+                            isFocused = focusedTaskId == task.id,
+                            tier = tier,
+                            heightDp = hDp
+                        )
+                    )
+                } else {
+                    VerticalColumnCardModel.Group(
+                        VerticalGroupCardModel(
+                            key = "vgrp_${col.columnIndex}_${col.timestampMillis}",
+                            columnIndex = idx,
+                            clockOnly = Instant.ofEpochMilli(col.timestampMillis).atZone(zoneId).format(clockFormatter),
+                            totalNodeCount = col.nodes.size,
+                            allDimmed = col.nodes.all { it.isDimmed },
+                            anyFocused = focusedTaskId != null && col.nodes.any { it.taskWithDetails.task.id == focusedTaskId },
+                            rows = col.nodes.take(3).map { node ->
+                                val t = node.taskWithDetails.task
+                                val c = node.taskWithDetails.category
+                                VerticalGroupRowModel(
+                                    taskId = t.id,
+                                    title = t.title,
+                                    shortTypeLabel = node.nodeType.shortLabel,
+                                    countdownText = UrgencyCalculator.formatCountdown(node.timestampMillis, nowMillis, node.nodeType, t.isCompleted),
+                                    categoryName = c?.name,
+                                    categoryColorArgb = c?.colorHex ?: 0xFF38BDF8L,
+                                    isStart = node.nodeType == TimelineNodeType.START,
+                                    isCompleted = t.isCompleted,
+                                    isDimmed = node.isDimmed
+                                )
+                            },
+                            heightDp = hDp
+                        )
+                    )
+                }
+            }
+        }
+
         val verticalScaleRatio = 0.74f * zoomScale
         val topFloorPx = 18f * densityPx
         val dayHeaderBandPx = 28f * densityPx
@@ -435,7 +664,7 @@ fun VerticalWaveTimelineView(
         val regularVLaneStepPx = 7f * densityPx
 
         // =========================================================================================
-        // MEMOIZED FULL VERTICAL STAGE CACHE (Zero work during scroll or 120fps animations!)
+        // TIER 3: ULTRA-FAST VERTICAL STAGE CACHE (0ms PillPlacer/TextMeasurer during zoom!)
         // =========================================================================================
         val stage = remember(
             layout,
@@ -443,17 +672,16 @@ fun VerticalWaveTimelineView(
             previousStyle,
             morphProgress,
             zoomScale,
+            isZoomInteracting,
             viewportWidthPx,
             viewportHeightPx,
             density,
             focusedTaskId,
-            nowTimeText,
-            dayLabelsByColIdx
+            premeasured
         ) {
             fun rawMapY(xDp: Float): Float =
                 startOffsetPx + (xDp - layout.startOffsetDp) * verticalScaleRatio * densityPx
 
-            val columnHeightsPx = timeColumns.map { with(density) { columnCardHeightDp(it).toPx() } }
             val flowResolution = StarBridgeGeometry.resolveVerticalColumnYs(
                 rawColumnYs = timeColumns.map { rawMapY(it.xDp) },
                 columnHeightsPx = columnHeightsPx,
@@ -463,6 +691,9 @@ fun VerticalWaveTimelineView(
                 topFloorPx = topFloorPx
             )
             val columnYsPx = flowResolution.columnYs
+            val cardTopsPx = IntArray(timeColumns.size) { idx ->
+                (columnYsPx[idx] - columnHeightsPx[idx] * 0.5f).coerceAtLeast(4f).roundToInt()
+            }
 
             fun mapResolvedY(xDp: Float): Float {
                 if (timeColumns.isEmpty()) return rawMapY(xDp)
@@ -505,7 +736,16 @@ fun VerticalWaveTimelineView(
                 )
             }
 
-            val columnXsPx = columnYsPx.map { evalWaveX(it) }
+            val columnXsPx = timeColumns.indices.map { i ->
+                WaveLayoutEngine.morphedWaveYForPhase(
+                    u = i.toDouble(),
+                    centerY = spineCenterXPx,
+                    amplitude = waveAmplitudeXPx,
+                    fromStyle = previousStyle,
+                    toStyle = curveStyle,
+                    progress = morphProgress
+                )
+            }
             val nowYPx = mapResolvedY(layout.nowXDp)
             val nowXPx = evalWaveX(nowYPx)
             val totalHeightPx = maxOf(
@@ -514,6 +754,7 @@ fun VerticalWaveTimelineView(
             )
 
             val colYByIndex = timeColumns.indices.associate { idx -> timeColumns[idx].columnIndex to columnYsPx[idx] }
+            val colXByIndex = timeColumns.indices.associate { idx -> timeColumns[idx].columnIndex to columnXsPx[idx] }
             val regularStartPts = HashMap<Long, GeoPoint>(regularVSpans.size)
             val regularEndPts = HashMap<Long, GeoPoint>(regularVSpans.size)
             for (arc in regularVSpans) {
@@ -521,8 +762,10 @@ fun VerticalWaveTimelineView(
                 val dn = nodesByTaskAndType[arc.taskId to TimelineNodeType.DEADLINE]
                 val sy = sn?.let { colYByIndex[it.columnIndex] } ?: mapResolvedY(arc.startXDp)
                 val ey = dn?.let { colYByIndex[it.columnIndex] } ?: mapResolvedY(arc.endXDp)
-                regularStartPts[arc.taskId] = GeoPoint(evalWaveX(sy), sy)
-                regularEndPts[arc.taskId] = GeoPoint(evalWaveX(ey), ey)
+                val sx = sn?.let { colXByIndex[it.columnIndex] } ?: evalWaveX(sy)
+                val ex = dn?.let { colXByIndex[it.columnIndex] } ?: evalWaveX(ey)
+                regularStartPts[arc.taskId] = GeoPoint(sx, sy)
+                regularEndPts[arc.taskId] = GeoPoint(ex, ey)
             }
 
             val spineMaxExcursionPx = waveAmplitudeXPx * (0.16f * horizonArchFactor + 1f * (1f - horizonArchFactor))
@@ -533,13 +776,10 @@ fun VerticalWaveTimelineView(
             val vNodeObstacles = timeColumns.mapIndexed { idx, col ->
                 val ny = columnYsPx[idx]
                 val nx = columnXsPx[idx]
-                if (col.nodes.size >= 2) {
-                    NodeObstacle(nx, ny, 12f * densityPx, 15f * densityPx)
-                } else {
-                    NodeObstacle(nx, ny, 9.5f * densityPx, 9.5f * densityPx)
-                }
+                if (col.nodes.size >= 2) NodeObstacle(nx, ny, 12f * densityPx, 15f * densityPx)
+                else NodeObstacle(nx, ny, 9.5f * densityPx, 9.5f * densityPx)
             }
-            val vFilaments = timeColumns.indices.map { idx ->
+            val vFilaments = if (isZoomInteracting) emptyList() else timeColumns.indices.map { idx ->
                 HorizontalFilamentObstacle(columnYsPx[idx], columnXsPx[idx], cardLeftEdgePx)
             }
 
@@ -555,7 +795,9 @@ fun VerticalWaveTimelineView(
                 baseShoulderPx = 38f * densityPx,
                 minShoulderPx = 14f * densityPx,
                 intermediateNodes = vNodeObstacles,
-                densityScale = densityPx
+                densityScale = densityPx,
+                nowMillis = nowMillis,
+                focusedTaskId = focusedTaskId
             )
 
             val longStartPts = HashMap<Long, GeoPoint>(longVSpans.size)
@@ -565,32 +807,78 @@ fun VerticalWaveTimelineView(
                 val dn = nodesByTaskAndType[arc.taskId to TimelineNodeType.DEADLINE]
                 val sy = sn?.let { colYByIndex[it.columnIndex] } ?: mapResolvedY(arc.startXDp)
                 val ey = dn?.let { colYByIndex[it.columnIndex] } ?: mapResolvedY(arc.endXDp)
-                longStartPts[arc.taskId] = GeoPoint(evalWaveX(sy), sy)
-                longEndPts[arc.taskId] = GeoPoint(evalWaveX(ey), ey)
+                val sx = sn?.let { colXByIndex[it.columnIndex] } ?: evalWaveX(sy)
+                val ex = dn?.let { colXByIndex[it.columnIndex] } ?: evalWaveX(ey)
+                longStartPts[arc.taskId] = GeoPoint(sx, sy)
+                longEndPts[arc.taskId] = GeoPoint(ex, ey)
             }
 
-            val resolvedVLongPortals = StarBridgeGeometry.resolveVerticalLongPortals(
-                longArcs = longVSpans,
-                startPoints = longStartPts,
-                endPoints = longEndPts,
-                sortedColumnYs = columnYsPx,
-                regularBridges = resolvedVBridges,
-                horizonArchFactor = horizonArchFactor,
-                regularLaneStepPx = regularVLaneStepPx,
-                safeLeftX = safeLeftSkyPx,
-                waveClearPx = 12f * densityPx,
-                bridgeAvoidPx = 8.5f * densityPx,
-                baseTailLenPx = (48f * zoomScale.coerceIn(0.88f, 1.06f)) * densityPx,
-                minTailLenPx = 30f * densityPx,
-                fadeTipPx = 10f * densityPx,
-                evalWaveX = ::evalWaveX,
-                nodeObstacles = vNodeObstacles,
-                densityScale = densityPx
+            val vBaseTailPx = (44f * zoomScale.coerceIn(0.90f, 1.05f)) * densityPx
+            val vMinTailPx = 28f * densityPx
+            val vFadeTipPx = 10f * densityPx
+
+            val resolvedVLongPortals = if (isZoomInteracting && settledVPortalLaneDeltaCache.isNotEmpty()) {
+                longVSpans.mapNotNull { arc ->
+                    val sp = longStartPts[arc.taskId] ?: return@mapNotNull null
+                    val ep = longEndPts[arc.taskId] ?: return@mapNotNull null
+                    val sy = min(sp.y, ep.y)
+                    val ey = max(sp.y, ep.y)
+                    val sx = if (sp.y <= ep.y) sp.x else ep.x
+                    val ex = if (sp.y <= ep.y) ep.x else sp.x
+                    val spanH = ey - sy
+                    if (spanH < 24f * densityPx) return@mapNotNull null
+                    val cached = settledVPortalLaneDeltaCache[arc.taskId]
+                    val sDelta = cached?.first ?: (-22f * densityPx)
+                    val eDelta = cached?.second ?: (-22f * densityPx)
+                    val sTail = vBaseTailPx.coerceAtMost(spanH * 0.24f).coerceAtLeast(vMinTailPx.coerceAtMost(spanH * 0.28f))
+                    val eTail = vBaseTailPx.coerceAtMost(spanH * 0.24f).coerceAtLeast(vMinTailPx.coerceAtMost(spanH * 0.28f))
+                    ResolvedVerticalPortal(
+                        arc, sy, sx, ey, ex,
+                        startLaneX = (sx + sDelta).coerceAtLeast(safeLeftSkyPx),
+                        startTailLen = sTail,
+                        endLaneX = (ex + eDelta).coerceAtLeast(safeLeftSkyPx),
+                        endTailLen = eTail,
+                        fadeTipPx = vFadeTipPx,
+                        focusedLaneX = safeLeftSkyPx
+                    )
+                }
+            } else {
+                val solved = StarBridgeGeometry.resolveVerticalLongPortals(
+                    longArcs = longVSpans,
+                    startPoints = longStartPts,
+                    endPoints = longEndPts,
+                    sortedColumnYs = columnYsPx,
+                    regularBridges = resolvedVBridges,
+                    horizonArchFactor = horizonArchFactor,
+                    regularLaneStepPx = regularVLaneStepPx,
+                    safeLeftX = safeLeftSkyPx,
+                    waveClearPx = 12f * densityPx,
+                    bridgeAvoidPx = 8.5f * densityPx,
+                    baseTailLenPx = vBaseTailPx,
+                    minTailLenPx = vMinTailPx,
+                    fadeTipPx = vFadeTipPx,
+                    evalWaveX = ::evalWaveX,
+                    nodeObstacles = vNodeObstacles,
+                    densityScale = densityPx
+                )
+                solved.forEach { p ->
+                    settledVPortalLaneDeltaCache[p.arc.taskId] = (p.startLaneX - p.sx) to (p.endLaneX - p.ex)
+                }
+                solved
+            }
+
+            val baseWavePath = buildSegmentVerticalWavePath(
+                totalHeightPx = totalHeightPx,
+                columnYsPx = columnYsPx,
+                startOffsetPx = startOffsetPx,
+                halfWavePx = halfWavePx,
+                spineCenterXPx = spineCenterXPx,
+                amplitudeXPx = waveAmplitudeXPx,
+                fromStyle = previousStyle,
+                toStyle = curveStyle,
+                morphProgress = morphProgress
             )
 
-            val baseWavePath = buildVerticalCurvePath(0f, totalHeightPx, curveStepPx, ::evalWaveX)
-
-            // Pre-build silky Vertical Rainbow Bridge paths aligned pixel-accurately to nowYPx!
             val bridgeDraws = resolvedVBridges.map { bridge ->
                 fun arcX(y: Float) = StarBridgeGeometry.evalVerticalBridgeX(
                     bridge = bridge,
@@ -599,43 +887,44 @@ fun VerticalWaveTimelineView(
                     laneStepPx = regularVLaneStepPx,
                     baseWaveX = ::evalWaveX
                 )
-                val fullPath = buildVerticalCurvePath(bridge.sy, bridge.ey, curveStepPx, ::arcX)
+                val samples = if (!bridge.isDemotedToTrack && horizonArchFactor > 0.99f) 20 else (bridge.arc.slotDistance * 8).coerceIn(16, 44)
+                val fullPath = buildFixedSampleVerticalPath(bridge.sy, bridge.ey, samples, ::arcX)
                 val arc = bridge.arc
                 val isActiveNow = arc.isInProgress && !arc.isDimmed && !arc.isCompleted
                 val alignedY = StarBridgeGeometry.computeAlignedProgressPos(bridge.sy, bridge.ey, nowYPx)
                 val alignedX = arcX(alignedY)
+                val elapsedSamples = max(6, ((alignedY - bridge.sy) / (bridge.ey - bridge.sy).coerceAtLeast(1f) * samples).roundToInt())
                 val elapsedPath = if (isActiveNow && alignedY > bridge.sy + 1f) {
-                    buildVerticalCurvePath(bridge.sy, alignedY, curveStepPx, ::arcX)
+                    buildFixedSampleVerticalPath(bridge.sy, alignedY, elapsedSamples, ::arcX)
                 } else null
                 val remainingPath = if (isActiveNow && alignedY < bridge.ey - 1f) {
-                    buildVerticalCurvePath(alignedY, bridge.ey, curveStepPx, ::arcX)
+                    buildFixedSampleVerticalPath(alignedY, bridge.ey, max(6, samples - elapsedSamples), ::arcX)
                 } else null
                 CachedVerticalBridgeDraw(bridge, fullPath, elapsedPath, remainingPath, alignedX, alignedY, isActiveNow)
             }
 
-            // Pre-build Vertical Long-Span Portal paths aligned to nowYPx!
             val portalDraws = resolvedVLongPortals.map { portal ->
                 val arc = portal.arc
                 val startEndY = portal.sy + portal.startTailLen
                 fun launchX(y: Float) = StarBridgeGeometry.evalQuarterArchVerticalPortalX(
                     y, portal.sy, portal.sx, portal.startLaneX, portal.startTailLen, isStart = true
                 )
-                val launchFull = buildVerticalCurvePath(portal.sy, startEndY, curveStepPx, ::launchX)
+                val launchFull = buildFixedSampleVerticalPath(portal.sy, startEndY, 10, ::launchX)
                 val isActiveNow = arc.isInProgress && !arc.isDimmed && !arc.isCompleted
                 val launchInsideNow = isActiveNow && nowYPx > portal.sy + 1f && nowYPx < startEndY - 1f
-                val launchLit = if (launchInsideNow) buildVerticalCurvePath(portal.sy, nowYPx, curveStepPx, ::launchX) else null
-                val launchFuture = if (launchInsideNow) buildVerticalCurvePath(nowYPx, startEndY, curveStepPx, ::launchX) else null
+                val launchLit = if (launchInsideNow) buildFixedSampleVerticalPath(portal.sy, nowYPx, 8, ::launchX) else null
+                val launchFuture = if (launchInsideNow) buildFixedSampleVerticalPath(nowYPx, startEndY, 8, ::launchX) else null
                 val launchNowPt = if (launchInsideNow) Offset(launchX(nowYPx), nowYPx) else null
 
                 val endStartY = portal.ey - portal.endTailLen
                 fun landX(y: Float) = StarBridgeGeometry.evalQuarterArchVerticalPortalX(
                     y, portal.ey, portal.ex, portal.endLaneX, portal.endTailLen, isStart = false
                 )
-                val landFull = buildVerticalCurvePath(endStartY, portal.ey, curveStepPx, ::landX)
+                val landFull = buildFixedSampleVerticalPath(endStartY, portal.ey, 10, ::landX)
                 val landFullyBefore = isActiveNow && nowYPx <= endStartY + 1f
                 val landInsideNow = isActiveNow && nowYPx > endStartY + 1f && nowYPx < portal.ey - 1f
-                val landLit = if (landInsideNow) buildVerticalCurvePath(endStartY, nowYPx, curveStepPx, ::landX) else null
-                val landFuture = if (landInsideNow) buildVerticalCurvePath(nowYPx, portal.ey, curveStepPx, ::landX) else null
+                val landLit = if (landInsideNow) buildFixedSampleVerticalPath(endStartY, nowYPx, 8, ::landX) else null
+                val landFuture = if (landInsideNow) buildFixedSampleVerticalPath(nowYPx, portal.ey, 8, ::landX) else null
                 val landNowPt = if (landInsideNow) Offset(landX(nowYPx), nowYPx) else null
 
                 val isFocused = focusedTaskId == arc.taskId
@@ -647,12 +936,11 @@ fun VerticalWaveTimelineView(
                     fun fX(y: Float) = StarBridgeGeometry.evalFocusedLongLinkX(
                         y, portal.sy, portal.sx, portal.ey, portal.ex, portal.focusedLaneX
                     )
-                    val fStep = max(curveStepPx, 10f)
-                    focusedFull = buildVerticalCurvePath(portal.sy, portal.ey, fStep, ::fX)
+                    focusedFull = buildFixedSampleVerticalPath(portal.sy, portal.ey, 28, ::fX)
                     if (isActiveNow) {
                         val alignedFY = StarBridgeGeometry.computeAlignedProgressPos(portal.sy, portal.ey, nowYPx)
-                        if (alignedFY > portal.sy + 1f) focusedLit = buildVerticalCurvePath(portal.sy, alignedFY, fStep, ::fX)
-                        if (alignedFY < portal.ey - 1f) focusedFuture = buildVerticalCurvePath(alignedFY, portal.ey, fStep, ::fX)
+                        if (alignedFY > portal.sy + 1f) focusedLit = buildFixedSampleVerticalPath(portal.sy, alignedFY, 18, ::fX)
+                        if (alignedFY < portal.ey - 1f) focusedFuture = buildFixedSampleVerticalPath(alignedFY, portal.ey, 18, ::fX)
                         focusedNowPt = Offset(fX(alignedFY), alignedFY)
                     }
                 }
@@ -663,246 +951,220 @@ fun VerticalWaveTimelineView(
                 )
             }
 
-            // Pre-solve Zero-Occlusion Vertical NOW Pill + Micro-Pills
-            val pillPadHPx = 5.5f * densityPx
-            val pillPadVPx = 2f * densityPx
-            val pillBorderExtraPx = 2f * densityPx
+            // NOW pill + micro-pills: skipped during active zoom (0ms!) and solved cleanly ONCE on settle!
             val vPillLodAlpha = ((zoomScale - 0.80f) / 0.14f).coerceIn(0f, 1f)
             val vMinLeftPx = 4f * densityPx
             val vMaxRightPx = cardLeftEdgePx - 5f * densityPx
-
-            val vPlacer = StarBridgeGeometry.VerticalPillPlacer(
-                corridorMinX = vMinLeftPx,
-                corridorMaxX = vMaxRightPx,
-                canvasMinY = 8f * densityPx,
-                canvasMaxY = totalHeightPx - 8f * densityPx,
-                regularBridges = resolvedVBridges,
-                longPortals = resolvedVLongPortals,
-                horizonArchFactor = horizonArchFactor,
-                regularLaneStepPx = regularVLaneStepPx,
-                nodeObstacles = vNodeObstacles,
-                filaments = vFilaments,
-                nowXPx = nowXPx,
-                nowYPx = nowYPx,
-                nowDotRadiusPx = 13f * densityPx,
-                bridgePadPx = 6f * densityPx,
-                spinePadPx = 6.5f * densityPx,
-                nodePadPx = 6.5f * densityPx,
-                filamentPadYPx = 5.5f * densityPx,
-                pillGapPx = 4.5f * densityPx,
-                evalWaveX = ::evalWaveX,
-                focusedLongPortalTaskId = focusedTaskId,
-                densityScale = densityPx
-            )
-
-            val pillSizeCache = HashMap<String, Pair<Float, Float>>()
-            fun measureVPillPx(label: String): Pair<Float, Float> =
-                pillSizeCache.getOrPut(label) {
-                    val m = textMeasurer.measure(label, microPillTextStyle)
-                    (m.size.width + pillPadHPx * 2f + pillBorderExtraPx) to
-                        (m.size.height + pillPadVPx * 2f + pillBorderExtraPx)
-                }
-
-            val nowFullLabel = "此刻 $nowTimeText"
-            val nowCompactLabel = nowTimeText
-            val nowFullMeasured = textMeasurer.measure(nowFullLabel, nowMonoStyle)
-            val nowFullW = nowFullMeasured.size.width + 18f * densityPx
-            val nowFullH = nowFullMeasured.size.height + 6f * densityPx
-            val nowCompactMeasured = textMeasurer.measure(nowCompactLabel, nowMonoStyle)
-            val nowCompactW = nowCompactMeasured.size.width + 18f * densityPx
-            val nowCompactH = nowCompactMeasured.size.height + 6f * densityPx
-            val nowHalfH = nowFullH * 0.5f
-            val nowRightGuardPx = 5f * densityPx
-            val nowRightLeftPx = (viewportWidthPx - nowFullW - cardRightMarginPx).coerceAtLeast(cardLeftEdgePx)
-
-            val nowHitsAnyCard = timeColumns.indices.any { idx ->
-                val halfH = columnHeightsPx[idx] * 0.5f
-                val top = columnYsPx[idx] - halfH - nowHalfH - nowRightGuardPx
-                val bot = columnYsPx[idx] + halfH + nowHalfH + nowRightGuardPx
-                nowYPx in top..bot
-            }
-            val nowHitsAnyDayHeader = flowResolution.dayHeaderYs.entries.any { (colIdx, headerCenterY) ->
-                val headerHalfH = 12f * densityPx
-                if (nowYPx !in (headerCenterY - headerHalfH - nowHalfH - nowRightGuardPx)..(headerCenterY + headerHalfH + nowHalfH + nowRightGuardPx)) {
-                    false
-                } else {
-                    val dayText = dayLabelsByColIdx[colIdx]?.first ?: ""
-                    val dayW = textMeasurer.measure(dayText, microPillTextStyle).size.width + 20f * densityPx
-                    val dayRightX = cardLeftEdgePx + V_BEAK_WIDTH_DP.value * densityPx + dayW
-                    dayRightX + 8f * densityPx > nowRightLeftPx
-                }
-            }
-
-            fun tryPlaceNowInLeftSky(widthPx: Float, heightPx: Float): GeoPoint? {
-                val hw = widthPx * 0.5f
-                val minCx = vMinLeftPx + hw + 1f
-                val maxCx = (nowXPx - 14f * densityPx - hw).coerceAtLeast(minCx)
-                val xSteps = listOf(minCx, maxCx, (minCx + maxCx) * 0.5f, minCx + (maxCx - minCx) * 0.25f, minCx + (maxCx - minCx) * 0.75f)
-                val cands = buildList {
-                    for (dyDp in listOf(0f, -18f, 18f, -34f, 34f, -52f, 52f, -72f, 72f)) {
-                        val cy = nowYPx + dyDp * densityPx
-                        for (cx in xSteps) add(GeoPoint(cx, cy))
-                    }
-                }
-                return vPlacer.tryPlace(
-                    candidates = cands,
-                    widthPx = widthPx,
-                    heightPx = heightPx,
-                    anchor = GeoPoint(minCx, nowYPx),
-                    avoidNowLine = false,
-                    allowNowLineFallback = true
-                )
-            }
-
-            val placedNowBadge = if (!nowHitsAnyCard && !nowHitsAnyDayHeader) {
-                PlacedVerticalNowBadge(
-                    center = GeoPoint(nowRightLeftPx + nowFullW * 0.5f, nowYPx.coerceAtLeast(nowHalfH + 4f)),
-                    label = nowFullLabel,
-                    w = nowFullW,
-                    h = nowFullH
-                )
-            } else {
-                tryPlaceNowInLeftSky(nowFullW, nowFullH)?.let {
-                    PlacedVerticalNowBadge(it, nowFullLabel, nowFullW, nowFullH)
-                } ?: tryPlaceNowInLeftSky(nowCompactW, nowCompactH)?.let {
-                    PlacedVerticalNowBadge(it, nowCompactLabel, nowCompactW, nowCompactH)
-                }
-            }
-
+            var placedNowBadge: PlacedVerticalNowBadge? = null
             val placedPills = mutableListOf<PlacedVerticalMicroPill>()
-            if (vPillLodAlpha >= 0.05f || focusedTaskId != null) {
-                resolvedVBridges.forEach { bridge ->
-                    val arc = bridge.arc
-                    val isTaskFocused = focusedTaskId == arc.taskId
-                    val effectiveLod = if (isTaskFocused) 1f else vPillLodAlpha
-                    if (effectiveLod < 0.05f) return@forEach
-                    val startMillis = arc.taskWithDetails.task.startTimeMillis ?: return@forEach
-                    val deadlineMillis = arc.taskWithDetails.task.deadlineMillis ?: return@forEach
-                    if (bridge.ey - bridge.sy < 58f * densityPx) return@forEach
 
-                    val catColor = Color(arc.categoryColorHex)
-                    val durationText = UrgencyCalculator.formatSpanDuration(startMillis, deadlineMillis)
-                    val (pw, ph) = measureVPillPx(durationText)
-                    val halfW = pw * 0.5f
-                    val midY = (bridge.sy + bridge.ey) * 0.5f
-                    val midX = StarBridgeGeometry.evalVerticalBridgeX(
-                        bridge, midY, horizonArchFactor, regularVLaneStepPx, ::evalWaveX
-                    )
-                    val candidates = buildList {
-                        for (t in listOf(0.50f, 0.44f, 0.56f, 0.36f, 0.64f)) {
-                            val cy = bridge.sy + (bridge.ey - bridge.sy) * t
-                            var minX = Float.POSITIVE_INFINITY
-                            var maxX = Float.NEGATIVE_INFINITY
-                            for (k in 0..4) {
-                                val sampleY = (cy - ph * 0.5f + ph * (k / 4f)).coerceIn(bridge.sy, bridge.ey)
-                                val ax = StarBridgeGeometry.evalVerticalBridgeX(
-                                    bridge, sampleY, horizonArchFactor, regularVLaneStepPx, ::evalWaveX
-                                )
-                                if (ax < minX) minX = ax
-                                if (ax > maxX) maxX = ax
-                            }
-                            for (gapDp in listOf(7f, 12f)) {
-                                val gap = gapDp * densityPx
-                                add(GeoPoint(maxX + gap + halfW, cy))
-                                add(GeoPoint(minX - gap - halfW, cy))
-                            }
-                            add(GeoPoint(vMaxRightPx - halfW - 2f, cy))
-                            add(GeoPoint(vMinLeftPx + halfW + 2f, cy))
-                        }
-                    }
-                    vPlacer.tryPlace(candidates, pw, ph, GeoPoint(midX, midY))?.let { chosen ->
-                        placedPills.add(
-                            PlacedVerticalMicroPill(
-                                key = "vdur_${arc.taskId}",
-                                label = durationText,
-                                accentColor = catColor,
-                                widthPx = pw,
-                                heightPx = ph,
-                                center = chosen,
-                                alpha = (if (arc.isDimmed) 0.30f else 1f) * effectiveLod,
-                                isDimmed = arc.isDimmed,
-                                taskId = arc.taskId,
-                                jumpTargetXDp = null
-                            )
-                        )
+            if (!isZoomInteracting) {
+                val vPlacer = StarBridgeGeometry.VerticalPillPlacer(
+                    corridorMinX = vMinLeftPx,
+                    corridorMaxX = vMaxRightPx,
+                    canvasMinY = 8f * densityPx,
+                    canvasMaxY = totalHeightPx - 8f * densityPx,
+                    regularBridges = resolvedVBridges,
+                    longPortals = resolvedVLongPortals,
+                    horizonArchFactor = horizonArchFactor,
+                    regularLaneStepPx = regularVLaneStepPx,
+                    nodeObstacles = vNodeObstacles,
+                    filaments = vFilaments,
+                    nowXPx = nowXPx,
+                    nowYPx = nowYPx,
+                    nowDotRadiusPx = 13f * densityPx,
+                    bridgePadPx = 6f * densityPx,
+                    spinePadPx = 6.5f * densityPx,
+                    nodePadPx = 6.5f * densityPx,
+                    filamentPadYPx = 5.5f * densityPx,
+                    pillGapPx = 4.5f * densityPx,
+                    evalWaveX = ::evalWaveX,
+                    focusedLongPortalTaskId = focusedTaskId,
+                    densityScale = densityPx
+                )
+
+                val nowFullW = premeasured.nowFull.widthPx
+                val nowFullH = premeasured.nowFull.heightPx
+                val nowCompactW = premeasured.nowCompact.widthPx
+                val nowCompactH = premeasured.nowCompact.heightPx
+                val nowHalfH = nowFullH * 0.5f
+                val nowRightGuardPx = 5f * densityPx
+                val nowRightLeftPx = (viewportWidthPx - nowFullW - cardRightMarginPx).coerceAtLeast(cardLeftEdgePx)
+
+                val nowHitsAnyCard = timeColumns.indices.any { idx ->
+                    val halfH = columnHeightsPx[idx] * 0.5f
+                    nowYPx in (columnYsPx[idx] - halfH - nowHalfH - nowRightGuardPx)..(columnYsPx[idx] + halfH + nowHalfH + nowRightGuardPx)
+                }
+                val nowHitsAnyDayHeader = flowResolution.dayHeaderYs.entries.any { (colIdx, headerCenterY) ->
+                    val headerHalfH = 12f * densityPx
+                    if (nowYPx !in (headerCenterY - headerHalfH - nowHalfH - nowRightGuardPx)..(headerCenterY + headerHalfH + nowHalfH + nowRightGuardPx)) {
+                        false
+                    } else {
+                        val dayW = premeasured.dayWidthsPx[colIdx] ?: (48f * densityPx)
+                        val dayRightX = cardLeftEdgePx + dayW
+                        dayRightX + 8f * densityPx > nowRightLeftPx
                     }
                 }
 
-                resolvedVLongPortals.forEach { portal ->
-                    val arc = portal.arc
-                    val isTaskFocused = focusedTaskId == arc.taskId
-                    val effectiveLod = if (isTaskFocused) 1f else vPillLodAlpha
-                    if (effectiveLod < 0.05f) return@forEach
-                    val startMillis = arc.taskWithDetails.task.startTimeMillis ?: return@forEach
-                    val deadlineMillis = arc.taskWithDetails.task.deadlineMillis ?: return@forEach
-                    val catColor = Color(arc.categoryColorHex)
-
-                    val startLabel = "跨${UrgencyCalculator.formatShortPortalDuration(startMillis, deadlineMillis)} ↓"
-                    val (sw, sh) = measureVPillPx(startLabel)
-                    val sHalfW = sw * 0.5f
-                    val startTipY = portal.sy + portal.startTailLen + portal.fadeTipPx
-                    val startXs = listOf(
-                        portal.startLaneX + 8f * densityPx + sHalfW,
-                        vMaxRightPx - sHalfW - 2f,
-                        vMinLeftPx + sHalfW + 2f,
-                        portal.sx - 14f * densityPx - sHalfW
-                    )
-                    val startCandidates = buildList {
-                        for (dyDp in listOf(20f, 32f, 44f, 56f, -20f)) {
-                            val cy = portal.sy + dyDp * densityPx
-                            for (cx in startXs) add(GeoPoint(cx, cy))
+                fun tryPlaceNowInLeftSky(widthPx: Float, heightPx: Float): GeoPoint? {
+                    val hw = widthPx * 0.5f
+                    val minCx = vMinLeftPx + hw + 1f
+                    val maxCx = (nowXPx - 14f * densityPx - hw).coerceAtLeast(minCx)
+                    val xSteps = listOf(minCx, maxCx, (minCx + maxCx) * 0.5f, minCx + (maxCx - minCx) * 0.25f, minCx + (maxCx - minCx) * 0.75f)
+                    val cands = buildList {
+                        for (dyDp in listOf(0f, -18f, 18f, -34f, 34f, -52f, 52f, -72f, 72f)) {
+                            val cy = nowYPx + dyDp * densityPx
+                            for (cx in xSteps) add(GeoPoint(cx, cy))
                         }
-                        add(GeoPoint(portal.startLaneX + sHalfW, startTipY + sh * 0.5f + 6f * densityPx))
                     }
-                    vPlacer.tryPlace(startCandidates, sw, sh, GeoPoint(portal.sx, portal.sy + 18f * densityPx))?.let { startPos ->
-                        placedPills.add(
-                            PlacedVerticalMicroPill(
-                                key = "vpstart_${arc.taskId}",
-                                label = startLabel,
-                                accentColor = catColor,
-                                widthPx = sw,
-                                heightPx = sh,
-                                center = startPos,
-                                alpha = (if (arc.isDimmed) 0.30f else 1f) * effectiveLod,
-                                isDimmed = arc.isDimmed,
-                                taskId = arc.taskId,
-                                jumpTargetXDp = arc.endXDp
-                            )
+                    return vPlacer.tryPlace(cands, widthPx, heightPx, GeoPoint(minCx, nowYPx), avoidNowLine = false, allowNowLineFallback = true)
+                }
+
+                placedNowBadge = if (!nowHitsAnyCard && !nowHitsAnyDayHeader) {
+                    PlacedVerticalNowBadge(
+                        center = GeoPoint(nowRightLeftPx + nowFullW * 0.5f, nowYPx.coerceAtLeast(nowHalfH + 4f)),
+                        label = premeasured.nowFull.text,
+                        w = nowFullW,
+                        h = nowFullH
+                    )
+                } else {
+                    tryPlaceNowInLeftSky(nowFullW, nowFullH)?.let {
+                        PlacedVerticalNowBadge(it, premeasured.nowFull.text, nowFullW, nowFullH)
+                    } ?: tryPlaceNowInLeftSky(nowCompactW, nowCompactH)?.let {
+                        PlacedVerticalNowBadge(it, premeasured.nowCompact.text, nowCompactW, nowCompactH)
+                    }
+                }
+
+                if (vPillLodAlpha >= 0.05f || focusedTaskId != null) {
+                    resolvedVBridges.forEach { bridge ->
+                        val arc = bridge.arc
+                        val isTaskFocused = focusedTaskId == arc.taskId
+                        if (bridge.isDemotedToTrack && !isTaskFocused) return@forEach
+                        val effectiveLod = if (isTaskFocused) 1f else vPillLodAlpha
+                        if (effectiveLod < 0.05f) return@forEach
+                        val measured = premeasured.regularDurations[arc.taskId] ?: return@forEach
+                        if (bridge.ey - bridge.sy < 58f * densityPx) return@forEach
+
+                        val catColor = Color(arc.categoryColorHex)
+                        val pw = measured.widthPx
+                        val ph = measured.heightPx
+                        val halfW = pw * 0.5f
+                        val midY = (bridge.sy + bridge.ey) * 0.5f
+                        val midX = StarBridgeGeometry.evalVerticalBridgeX(
+                            bridge, midY, horizonArchFactor, regularVLaneStepPx, ::evalWaveX
                         )
+                        val candidates = buildList {
+                            for (t in listOf(0.50f, 0.44f, 0.56f, 0.36f, 0.64f)) {
+                                val cy = bridge.sy + (bridge.ey - bridge.sy) * t
+                                var minX = Float.POSITIVE_INFINITY
+                                var maxX = Float.NEGATIVE_INFINITY
+                                for (k in 0..4) {
+                                    val sampleY = (cy - ph * 0.5f + ph * (k / 4f)).coerceIn(bridge.sy, bridge.ey)
+                                    val ax = StarBridgeGeometry.evalVerticalBridgeX(
+                                        bridge, sampleY, horizonArchFactor, regularVLaneStepPx, ::evalWaveX
+                                    )
+                                    if (ax < minX) minX = ax
+                                    if (ax > maxX) maxX = ax
+                                }
+                                for (gapDp in listOf(7f, 12f)) {
+                                    val gap = gapDp * densityPx
+                                    add(GeoPoint(maxX + gap + halfW, cy))
+                                    add(GeoPoint(minX - gap - halfW, cy))
+                                }
+                                add(GeoPoint(vMaxRightPx - halfW - 2f, cy))
+                                add(GeoPoint(vMinLeftPx + halfW + 2f, cy))
+                            }
+                        }
+                        vPlacer.tryPlace(candidates, pw, ph, GeoPoint(midX, midY))?.let { chosen ->
+                            placedPills.add(
+                                PlacedVerticalMicroPill(
+                                    key = "vdur_${arc.taskId}",
+                                    label = measured.text,
+                                    accentColor = catColor,
+                                    widthPx = pw,
+                                    heightPx = ph,
+                                    center = chosen,
+                                    alpha = (if (arc.isDimmed) 0.30f else 1f) * effectiveLod,
+                                    isDimmed = arc.isDimmed,
+                                    taskId = arc.taskId,
+                                    jumpTargetXDp = null
+                                )
+                            )
+                        }
                     }
 
-                    val endLabel = "↑ 起点"
-                    val (ew, eh) = measureVPillPx(endLabel)
-                    val eHalfW = ew * 0.5f
-                    val endTipY = portal.ey - portal.endTailLen - portal.fadeTipPx
-                    val endXs = listOf(
-                        portal.endLaneX + 8f * densityPx + eHalfW,
-                        vMaxRightPx - eHalfW - 2f,
-                        vMinLeftPx + eHalfW + 2f,
-                        portal.ex - 14f * densityPx - eHalfW
-                    )
-                    val endCandidates = buildList {
-                        for (dyDp in listOf(20f, 32f, 44f, 56f, -20f)) {
-                            val cy = portal.ey - dyDp * densityPx
-                            for (cx in endXs) add(GeoPoint(cx, cy))
-                        }
-                        add(GeoPoint(portal.endLaneX + eHalfW, endTipY - eh * 0.5f - 6f * densityPx))
-                    }
-                    vPlacer.tryPlace(endCandidates, ew, eh, GeoPoint(portal.ex, portal.ey - 18f * densityPx))?.let { endPos ->
-                        placedPills.add(
-                            PlacedVerticalMicroPill(
-                                key = "vpend_${arc.taskId}",
-                                label = endLabel,
-                                accentColor = catColor,
-                                widthPx = ew,
-                                heightPx = eh,
-                                center = endPos,
-                                alpha = (if (arc.isDimmed) 0.30f else 1f) * effectiveLod,
-                                isDimmed = arc.isDimmed,
-                                taskId = arc.taskId,
-                                jumpTargetXDp = arc.startXDp
-                            )
+                    resolvedVLongPortals.forEach { portal ->
+                        val arc = portal.arc
+                        val isTaskFocused = focusedTaskId == arc.taskId
+                        val effectiveLod = if (isTaskFocused) 1f else vPillLodAlpha
+                        if (effectiveLod < 0.05f) return@forEach
+                        val sm = premeasured.portalStarts[arc.taskId] ?: return@forEach
+                        val em = premeasured.portalEnds[arc.taskId] ?: return@forEach
+                        val catColor = Color(arc.categoryColorHex)
+
+                        val sHalfW = sm.widthPx * 0.5f
+                        val startTipY = portal.sy + portal.startTailLen + portal.fadeTipPx
+                        val startXs = listOf(
+                            portal.startLaneX + 8f * densityPx + sHalfW,
+                            vMaxRightPx - sHalfW - 2f,
+                            vMinLeftPx + sHalfW + 2f,
+                            portal.sx - 14f * densityPx - sHalfW
                         )
+                        val startCandidates = buildList {
+                            for (dyDp in listOf(20f, 32f, 44f, 56f, -20f)) {
+                                val cy = portal.sy + dyDp * densityPx
+                                for (cx in startXs) add(GeoPoint(cx, cy))
+                            }
+                            add(GeoPoint(portal.startLaneX + sHalfW, startTipY + sm.heightPx * 0.5f + 6f * densityPx))
+                        }
+                        vPlacer.tryPlace(startCandidates, sm.widthPx, sm.heightPx, GeoPoint(portal.sx, portal.sy + 18f * densityPx))?.let { startPos ->
+                            placedPills.add(
+                                PlacedVerticalMicroPill(
+                                    key = "vpstart_${arc.taskId}",
+                                    label = sm.text,
+                                    accentColor = catColor,
+                                    widthPx = sm.widthPx,
+                                    heightPx = sm.heightPx,
+                                    center = startPos,
+                                    alpha = (if (arc.isDimmed) 0.30f else 1f) * effectiveLod,
+                                    isDimmed = arc.isDimmed,
+                                    taskId = arc.taskId,
+                                    jumpTargetXDp = arc.endXDp
+                                )
+                            )
+                        }
+
+                        val eHalfW = em.widthPx * 0.5f
+                        val endTipY = portal.ey - portal.endTailLen - portal.fadeTipPx
+                        val endXs = listOf(
+                            portal.endLaneX + 8f * densityPx + eHalfW,
+                            vMaxRightPx - eHalfW - 2f,
+                            vMinLeftPx + eHalfW + 2f,
+                            portal.ex - 14f * densityPx - eHalfW
+                        )
+                        val endCandidates = buildList {
+                            for (dyDp in listOf(20f, 32f, 44f, 56f, -20f)) {
+                                val cy = portal.ey - dyDp * densityPx
+                                for (cx in endXs) add(GeoPoint(cx, cy))
+                            }
+                            add(GeoPoint(portal.endLaneX + eHalfW, endTipY - em.heightPx * 0.5f - 6f * densityPx))
+                        }
+                        vPlacer.tryPlace(endCandidates, em.widthPx, em.heightPx, GeoPoint(portal.ex, portal.ey - 18f * densityPx))?.let { endPos ->
+                            placedPills.add(
+                                PlacedVerticalMicroPill(
+                                    key = "vpend_${arc.taskId}",
+                                    label = em.text,
+                                    accentColor = catColor,
+                                    widthPx = em.widthPx,
+                                    heightPx = em.heightPx,
+                                    center = endPos,
+                                    alpha = (if (arc.isDimmed) 0.30f else 1f) * effectiveLod,
+                                    isDimmed = arc.isDimmed,
+                                    taskId = arc.taskId,
+                                    jumpTargetXDp = arc.startXDp
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -911,7 +1173,7 @@ fun VerticalWaveTimelineView(
                 flowResolution = flowResolution,
                 columnYsPx = columnYsPx,
                 columnXsPx = columnXsPx,
-                columnHeightsPx = columnHeightsPx,
+                cardTopsPx = cardTopsPx,
                 nowXPx = nowXPx,
                 nowYPx = nowYPx,
                 totalHeightPx = totalHeightPx,
@@ -925,8 +1187,11 @@ fun VerticalWaveTimelineView(
             )
         }
 
-        // Keep fresh columnYsPx synced for anchored pinch & button zoom
+        // Sync fresh columnYsPx & cardTopsPx without recomposing VerticalCardsLayer!
         latestColumnYsRef.value = stage.columnYsPx
+        val cardTopsState = remember { mutableStateOf(IntArray(0)) }
+        cardTopsState.value = stage.cardTopsPx
+
         val totalHeightDp = with(density) { stage.totalHeightPx.toDp() }
 
         fun mapResolvedYForJump(xDp: Float): Float {
@@ -966,14 +1231,19 @@ fun VerticalWaveTimelineView(
                 zoom = startZoom
             )
             zoomAnimJob = coroutineScope.launch {
-                animate(
-                    initialValue = startZoom,
-                    targetValue = clamped,
-                    animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
-                ) { value, _ ->
-                    zoomAnchorHolder.pendingAnchor = anchor
-                    zoomAnchorHolder.pendingViewportY = focalViewportY
-                    zoomScale = value
+                isZoomInteracting = true
+                try {
+                    animate(
+                        initialValue = startZoom,
+                        targetValue = clamped,
+                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                    ) { value, _ ->
+                        zoomAnchorHolder.pendingAnchor = anchor
+                        zoomAnchorHolder.pendingViewportY = focalViewportY
+                        zoomScale = value
+                    }
+                } finally {
+                    isZoomInteracting = false
                 }
             }
         }
@@ -1004,7 +1274,6 @@ fun VerticalWaveTimelineView(
             }
         }
 
-        // Cached backdrop dot grid points -> 1 single GPU drawPoints call!
         val dotSpacingPx = 28f * densityPx
         val backdropDots = remember(viewportWidthPx, viewportHeightPx, dotSpacingPx) {
             val pts = ArrayList<Offset>()
@@ -1023,7 +1292,6 @@ fun VerticalWaveTimelineView(
             pts
         }
 
-        // Atmospheric Parallax Backdrop (ZERO composition reads; 1 GPU drawPoints call!)
         Canvas(modifier = Modifier.fillMaxSize()) {
             val scrollVal = scrollState.value.toFloat()
             val ambientBreath = ambientBreathState.value
@@ -1103,7 +1371,7 @@ fun VerticalWaveTimelineView(
                         }
                     }
             ) {
-                // 1. Vertical Curve Vector Canvas — Cached Paths + Viewport Culled -> Locked 120fps!
+                // 1. Vertical Curve Vector Canvas
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1182,7 +1450,6 @@ fun VerticalWaveTimelineView(
                     val visTop = scrollState.value - 160f
                     val visBottom = scrollState.value + viewportHeightPx + 160f
 
-                    // Cached base vertical wave spine
                     drawPath(
                         path = stage.baseWavePath,
                         color = waveColors.waveGlow.copy(alpha = 0.28f),
@@ -1200,7 +1467,6 @@ fun VerticalWaveTimelineView(
                         style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
 
-                    // Horizontal magnetic filaments (viewport culled)
                     timeColumns.forEachIndexed { idx, col ->
                         val ny = stage.columnYsPx[idx]
                         if (ny < visTop || ny > visBottom) return@forEachIndexed
@@ -1234,7 +1500,6 @@ fun VerticalWaveTimelineView(
                         drawCircle(color = accent.copy(alpha = alpha), radius = 1.8.dp.toPx(), center = Offset(beakTipX, ny))
                     }
 
-                    // Silky Luminous Left-Sky Rainbow Bridges (cached paths + viewport culled + exact NOW progress!)
                     val evalWaveForSpark: (Float) -> Float = { y ->
                         val u = WaveLayoutEngine.wavePhaseU(y, stage.columnYsPx, startOffsetPx, halfWavePx)
                         WaveLayoutEngine.morphedWaveYForPhase(u, spineCenterXPx, waveAmplitudeXPx, previousStyle, curveStyle, morphProgress)
@@ -1253,7 +1518,6 @@ fun VerticalWaveTimelineView(
                         )
                     }
 
-                    // Graceful Luminous Vertical Long-Span Portals (cached paths + NOW aligned!)
                     stage.portalDraws.forEach { pd ->
                         val p = pd.portal
                         val focused = focusedTaskId == p.arc.taskId
@@ -1269,7 +1533,6 @@ fun VerticalWaveTimelineView(
                         )
                     }
 
-                    // Horizontal NOW Laser Line + Radar Jewel
                     if (stage.nowYPx in (visTop - 40f)..(visBottom + 40f)) {
                         drawLine(
                             brush = Brush.horizontalGradient(
@@ -1303,7 +1566,6 @@ fun VerticalWaveTimelineView(
                         drawCircle(color = Color.White, radius = 2.1.dp.toPx(), center = Offset(stage.nowXPx, stage.nowYPx))
                     }
 
-                    // Sculpted Single Jewels & Simultaneous Capsules (viewport culled + reusable Path!)
                     timeColumns.forEachIndexed { idx, col ->
                         val ny = stage.columnYsPx[idx]
                         if (ny < visTop || ny > visBottom) return@forEachIndexed
@@ -1412,7 +1674,7 @@ fun VerticalWaveTimelineView(
                             ),
                             modifier = Modifier.offset {
                                 IntOffset(
-                                    x = (cardLeftEdgePx + with(density) { V_BEAK_WIDTH_DP.toPx() }).roundToInt(),
+                                    x = cardLeftEdgePx.roundToInt(),
                                     y = (headerCenterY - with(density) { 10.dp.toPx() }).roundToInt().coerceAtLeast(4)
                                 )
                             }
@@ -1428,54 +1690,24 @@ fun VerticalWaveTimelineView(
                     }
                 }
 
-                // 4. Sleek Right-Column Cards (NO left vertical accent bars!)
-                timeColumns.forEachIndexed { idx, col ->
-                    val cy = stage.columnYsPx[idx]
-                    val chDp = columnCardHeightDp(col)
-                    val chPx = stage.columnHeightsPx[idx]
-                    val cardTopPx = (cy - chPx * 0.5f).coerceAtLeast(4f)
-
-                    if (col.nodes.size == 1) {
-                        val node = col.nodes.first()
-                        key(node.nodeKey) {
-                            SleekVerticalNodeCard(
-                                node = node,
-                                nowMillis = nowMillis,
-                                isCompact = isCompactCard,
-                                isFocused = focusedTaskId == node.taskWithDetails.task.id,
-                                onClick = { onNodeClick(node.taskWithDetails.task.id) },
-                                onLongClick = { onNodeFocusToggle(node.taskWithDetails.task.id) },
-                                onToggleComplete = {
-                                    onToggleComplete(
-                                        node.taskWithDetails.task.id,
-                                        node.taskWithDetails.task.isCompleted
-                                    )
-                                },
-                                modifier = Modifier
-                                    .offset { IntOffset(cardLeftEdgePx.roundToInt(), cardTopPx.roundToInt()) }
-                                    .width(cardTotalWidthDp)
-                                    .height(chDp)
-                            )
-                        }
-                    } else {
-                        key("vgrp_${col.columnIndex}_${col.timestampMillis}") {
-                            VerticalSimultaneousGroupCard(
-                                column = col,
-                                nowMillis = nowMillis,
-                                focusedTaskId = focusedTaskId,
-                                isCompact = isCompactCard,
-                                onNodeClick = onNodeClick,
-                                onNodeFocusToggle = onNodeFocusToggle,
-                                onToggleComplete = onToggleComplete,
-                                onOpenAll = { onOpenSimultaneousCluster(col) },
-                                modifier = Modifier
-                                    .offset { IntOffset(cardLeftEdgePx.roundToInt(), cardTopPx.roundToInt()) }
-                                    .width(cardTotalWidthDp)
-                                    .height(chDp)
-                            )
-                        }
+                // 4. ISOLATED ZERO-RECOMPOSITION VERTICAL CARDS LAYER!
+                val latestCols by rememberUpdatedState(timeColumns)
+                val stableOpenCluster = remember {
+                    { colIdx: Int ->
+                        latestCols.getOrNull(colIdx)?.let { onOpenSimultaneousCluster(it) }
+                        Unit
                     }
                 }
+                VerticalCardsLayer(
+                    cardModels = cardModels,
+                    cardTopsState = cardTopsState,
+                    cardLeftEdgePx = cardLeftEdgePx.roundToInt(),
+                    cardTotalWidthDp = cardTotalWidthDp,
+                    onNodeClick = onNodeClick,
+                    onNodeFocusToggle = onNodeFocusToggle,
+                    onToggleComplete = onToggleComplete,
+                    onOpenClusterByIndex = stableOpenCluster
+                )
             }
         }
 
@@ -1491,6 +1723,68 @@ fun VerticalWaveTimelineView(
                 .align(Alignment.BottomEnd)
                 .padding(end = 12.dp, bottom = 8.dp)
         )
+    }
+}
+
+@Composable
+private fun VerticalCardsLayer(
+    cardModels: List<VerticalColumnCardModel>,
+    cardTopsState: State<IntArray>,
+    cardLeftEdgePx: Int,
+    cardTotalWidthDp: Dp,
+    onNodeClick: (Long) -> Unit,
+    onNodeFocusToggle: (Long) -> Unit,
+    onToggleComplete: (Long, Boolean) -> Unit,
+    onOpenClusterByIndex: (Int) -> Unit
+) {
+    cardModels.forEach { item ->
+        key(item.key) {
+            when (item) {
+                is VerticalColumnCardModel.Single -> {
+                    val m = item.data
+                    val onClick = remember(m.taskId, onNodeClick) { { onNodeClick(m.taskId) } }
+                    val onLongClick = remember(m.taskId, onNodeFocusToggle) { { onNodeFocusToggle(m.taskId) } }
+                    val onToggle = remember(m.taskId, m.isCompleted, onToggleComplete) {
+                        { onToggleComplete(m.taskId, m.isCompleted) }
+                    }
+                    SleekVerticalNodeCard(
+                        model = m,
+                        onClick = onClick,
+                        onLongClick = onLongClick,
+                        onToggleComplete = onToggle,
+                        modifier = Modifier
+                            .offset {
+                                val tops = cardTopsState.value
+                                val y = if (m.columnIndex in tops.indices) tops[m.columnIndex] else 0
+                                IntOffset(cardLeftEdgePx, y)
+                            }
+                            .width(cardTotalWidthDp)
+                            .height(m.heightDp)
+                    )
+                }
+                is VerticalColumnCardModel.Group -> {
+                    val m = item.data
+                    val onOpenAll = remember(m.columnIndex, onOpenClusterByIndex) {
+                        { onOpenClusterByIndex(m.columnIndex) }
+                    }
+                    VerticalSimultaneousGroupCard(
+                        model = m,
+                        onNodeClick = onNodeClick,
+                        onNodeFocusToggle = onNodeFocusToggle,
+                        onToggleComplete = onToggleComplete,
+                        onOpenAll = onOpenAll,
+                        modifier = Modifier
+                            .offset {
+                                val tops = cardTopsState.value
+                                val y = if (m.columnIndex in tops.indices) tops[m.columnIndex] else 0
+                                IntOffset(cardLeftEdgePx, y)
+                            }
+                            .width(cardTotalWidthDp)
+                            .height(m.heightDp)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1539,20 +1833,73 @@ private fun VerticalMicroPill(
     }
 }
 
-private fun buildVerticalCurvePath(
+private fun buildSegmentVerticalWavePath(
+    totalHeightPx: Float,
+    columnYsPx: List<Float>,
+    startOffsetPx: Float,
+    halfWavePx: Float,
+    spineCenterXPx: Float,
+    amplitudeXPx: Float,
+    fromStyle: WaveCurveStyle,
+    toStyle: WaveCurveStyle,
+    morphProgress: Float
+): Path {
+    val path = Path()
+    val safeHalf = halfWavePx.coerceAtLeast(1f)
+    fun xForU(u: Double) = WaveLayoutEngine.morphedWaveYForPhase(
+        u, spineCenterXPx, amplitudeXPx, fromStyle, toStyle, morphProgress
+    )
+    if (columnYsPx.size <= 1) {
+        val anchor = columnYsPx.firstOrNull() ?: startOffsetPx
+        val steps = 36
+        for (i in 0..steps) {
+            val y = totalHeightPx * (i.toFloat() / steps)
+            val x = xForU(((y - anchor) / safeHalf).toDouble())
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        return path
+    }
+    val firstY = columnYsPx.first()
+    val leadSteps = 8
+    for (i in 0..leadSteps) {
+        val y = firstY * (i.toFloat() / leadSteps)
+        val x = xForU(((y - firstY) / safeHalf).toDouble())
+        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    val segSteps = 10
+    for (c in 0 until columnYsPx.lastIndex) {
+        val y0 = columnYsPx[c]
+        val y1 = columnYsPx[c + 1]
+        for (k in 1..segSteps) {
+            val frac = k.toFloat() / segSteps
+            val y = y0 + (y1 - y0) * frac
+            path.lineTo(xForU(c.toDouble() + frac.toDouble()), y)
+        }
+    }
+    val lastIdx = columnYsPx.lastIndex
+    val lastY = columnYsPx[lastIdx]
+    val tailSteps = 8
+    for (k in 1..tailSteps) {
+        val y = lastY + (totalHeightPx - lastY) * (k.toFloat() / tailSteps)
+        val u = lastIdx.toDouble() + ((y - lastY) / safeHalf).toDouble()
+        path.lineTo(xForU(u), y)
+    }
+    return path
+}
+
+private fun buildFixedSampleVerticalPath(
     startY: Float,
     endY: Float,
-    stepPx: Float,
+    samples: Int,
     evalX: (Float) -> Float
 ): Path {
     val path = Path()
     val safeStart = minOf(startY, endY)
     val safeEnd = maxOf(startY, endY)
-    val safeStep = stepPx.coerceAtLeast(3f)
-    var y = safeStart
-    path.moveTo(evalX(y), y)
-    while (y < safeEnd) {
-        y = (y + safeStep).coerceAtMost(safeEnd)
+    val n = samples.coerceAtLeast(2)
+    path.moveTo(evalX(safeStart), safeStart)
+    for (i in 1..n) {
+        val y = safeStart + (safeEnd - safeStart) * (i.toFloat() / n)
         path.lineTo(evalX(y), y)
     }
     return path
@@ -1741,6 +2088,7 @@ private fun DrawScope.drawLuminousVerticalRainbowBridge(
 
     val blendStartCat = lerp(waveColors.startNodeColor, categoryColor, 0.50f)
     val blendCatEnd = lerp(categoryColor, waveColors.deadlineNodeColor, 0.48f)
+    val demotedScale = if (bridge.isDemotedToTrack && !isFocused) 0.78f else 1f
 
     val outerAuraBrush = Brush.verticalGradient(
         colors = listOf(
@@ -1788,22 +2136,22 @@ private fun DrawScope.drawLuminousVerticalRainbowBridge(
             drawPath(
                 path = elapsedPath,
                 brush = outerAuraBrush,
-                style = Stroke(width = if (isFocused) 20.dp.toPx() else 14.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                style = Stroke(width = (if (isFocused) 20f else 14.5f * demotedScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
             drawPath(
                 path = elapsedPath,
                 brush = midGlowBrush,
-                style = Stroke(width = if (isFocused) 11.dp.toPx() else 8.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                style = Stroke(width = (if (isFocused) 11f else 8.2f * demotedScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
             drawPath(
                 path = elapsedPath,
                 brush = coreRainbowBrush,
-                style = Stroke(width = if (isFocused) 6.dp.toPx() else 4.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                style = Stroke(width = (if (isFocused) 6f else 4.8f * demotedScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
             drawPath(
                 path = elapsedPath,
                 color = Color.White.copy(alpha = 0.36f * baseAlpha),
-                style = Stroke(width = if (isFocused) 1.3.dp.toPx() else 1.05.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                style = Stroke(width = (if (isFocused) 1.3f else 1.05f * demotedScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
 
             val litSpan = cached.progressEndY - bridge.sy
@@ -1826,22 +2174,22 @@ private fun DrawScope.drawLuminousVerticalRainbowBridge(
         drawPath(
             path = cached.fullPath,
             brush = outerAuraBrush,
-            style = Stroke(width = if (isFocused) 19.dp.toPx() else 14.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            style = Stroke(width = (if (isFocused) 19f else 14f * demotedScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
         drawPath(
             path = cached.fullPath,
             brush = midGlowBrush,
-            style = Stroke(width = if (isFocused) 10.5.dp.toPx() else 7.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            style = Stroke(width = (if (isFocused) 10.5f else 7.8f * demotedScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
         drawPath(
             path = cached.fullPath,
             brush = coreRainbowBrush,
-            style = Stroke(width = if (isFocused) 5.8.dp.toPx() else 4.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            style = Stroke(width = (if (isFocused) 5.8f else 4.7f * demotedScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
         drawPath(
             path = cached.fullPath,
             color = Color.White.copy(alpha = 0.32f * baseAlpha),
-            style = Stroke(width = if (isFocused) 1.25.dp.toPx() else 1.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            style = Stroke(width = (if (isFocused) 1.25f else 1.0f * demotedScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
     }
 }
@@ -2036,16 +2384,10 @@ private fun fillVDiamondPath(target: Path, center: Offset, halfDiagonal: Float):
 private fun vDiamondPath(center: Offset, halfDiagonal: Float): Path =
     fillVDiamondPath(Path(), center, halfDiagonal)
 
-/**
- * Unified Simultaneous Moment Group Card in Vertical Mode (NO internal vertical bars!).
- */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VerticalSimultaneousGroupCard(
-    column: TimeColumnLayout,
-    nowMillis: Long,
-    focusedTaskId: Long?,
-    isCompact: Boolean,
+    model: VerticalGroupCardModel,
     onNodeClick: (Long) -> Unit,
     onNodeFocusToggle: (Long) -> Unit,
     onToggleComplete: (Long, Boolean) -> Unit,
@@ -2053,41 +2395,48 @@ private fun VerticalSimultaneousGroupCard(
     modifier: Modifier = Modifier
 ) {
     val waveColors = LocalWaveLineColors.current
-    val clockOnly = remember(column.timestampMillis) {
-        Instant.ofEpochMilli(column.timestampMillis)
-            .atZone(ZoneId.systemDefault())
-            .format(DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA))
-    }
-    val anyFocused = focusedTaskId != null && column.nodes.any { it.taskWithDetails.task.id == focusedTaskId }
-    val allDimmed = column.nodes.all { it.isDimmed }
-    val borderColor = if (anyFocused) MaterialTheme.colorScheme.primary else waveColors.cardBorder.copy(alpha = 0.85f)
+    val borderBase = if (model.anyFocused) MaterialTheme.colorScheme.primary else waveColors.cardBorder.copy(alpha = 0.85f)
+    val glassTopLeft = lerp(waveColors.cardSurface, Color.White, 0.06f).copy(alpha = 0.96f)
+    val glassBottomRight = lerp(waveColors.cardSurface, waveColors.waveBaseStart, 0.08f).copy(alpha = 0.95f)
+    val rimHighlight = lerp(borderBase, Color.White, 0.34f)
+    val rimTail = borderBase.copy(alpha = 0.46f)
 
     Box(
         modifier = modifier
-            .graphicsLayer { alpha = if (allDimmed) 0.28f else 1f }
+            .graphicsLayer { alpha = if (model.allDimmed) 0.28f else 1f }
             .drawWithCache {
-                val beakW = V_BEAK_WIDTH_DP.toPx()
-                val path = buildLeftBeakSpeechPath(
-                    bodyLeft = beakW,
-                    width = size.width,
-                    height = size.height,
-                    cornerRadius = 13.dp.toPx(),
-                    beakTipY = size.height * 0.5f,
-                    beakHalfHeight = 8.dp.toPx()
+                val radius = 16.dp.toPx().coerceAtMost(size.height * 0.42f)
+                val corner = CornerRadius(radius, radius)
+                val fillBrush = Brush.linearGradient(
+                    colors = listOf(glassTopLeft, glassBottomRight),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height)
                 )
-                val glowStroke = Stroke(width = if (anyFocused) 5.dp.toPx() else 3.dp.toPx())
-                val borderStroke = Stroke(width = if (anyFocused) 1.4.dp.toPx() else 0.9.dp.toPx(), join = StrokeJoin.Round)
+                val rimBrush = Brush.linearGradient(
+                    colors = listOf(rimHighlight, borderBase, rimTail),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height)
+                )
+                val glowStroke = Stroke(width = if (model.anyFocused) 5.5.dp.toPx() else 3.dp.toPx())
+                val borderStroke = Stroke(width = if (model.anyFocused) 1.5.dp.toPx() else 1.05.dp.toPx())
+                val claspY = size.height * 0.5f
+                val claspHaloR = 4.8.dp.toPx()
+                val claspCoreR = 2.4.dp.toPx()
+                val claspWhiteR = 1.dp.toPx()
                 onDrawBehind {
-                    drawPath(
-                        path = path,
-                        color = waveColors.waveBaseStart.copy(alpha = if (anyFocused) 0.20f else 0.06f),
+                    drawRoundRect(
+                        color = waveColors.waveBaseStart.copy(alpha = if (model.anyFocused) 0.22f else 0.07f),
+                        cornerRadius = corner,
                         style = glowStroke
                     )
-                    drawPath(path = path, color = waveColors.cardSurface.copy(alpha = 0.96f))
-                    drawPath(path = path, color = borderColor, style = borderStroke)
+                    drawRoundRect(brush = fillBrush, cornerRadius = corner)
+                    drawRoundRect(brush = rimBrush, cornerRadius = corner, style = borderStroke)
+                    drawCircle(color = waveColors.waveBaseStart.copy(alpha = 0.34f), radius = claspHaloR, center = Offset(0f, claspY))
+                    drawCircle(color = waveColors.waveBaseStart, radius = claspCoreR, center = Offset(0f, claspY))
+                    drawCircle(color = Color.White, radius = claspWhiteR, center = Offset(0f, claspY))
                 }
             }
-            .padding(start = V_BEAK_WIDTH_DP + 9.dp, end = 9.dp, top = 5.dp, bottom = 5.dp)
+            .padding(horizontal = 11.dp, vertical = 6.dp)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
@@ -2102,7 +2451,7 @@ private fun VerticalSimultaneousGroupCard(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Text(
-                        text = clockOnly,
+                        text = model.clockOnly,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.5.sp
@@ -2115,7 +2464,7 @@ private fun VerticalSimultaneousGroupCard(
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                     ) {
                         Text(
-                            text = "同时刻 · ${column.nodes.size}项",
+                            text = "同时刻 · ${model.totalNodeCount}项",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
@@ -2123,7 +2472,7 @@ private fun VerticalSimultaneousGroupCard(
                         )
                     }
                 }
-                if (column.nodes.size > 3) {
+                if (model.totalNodeCount > 3) {
                     Surface(
                         onClick = onOpenAll,
                         shape = RoundedCornerShape(999.dp),
@@ -2140,27 +2489,15 @@ private fun VerticalSimultaneousGroupCard(
                 }
             }
 
-            val visibleNodes = column.nodes.take(3)
-            visibleNodes.forEachIndexed { idx, node ->
+            model.rows.forEachIndexed { idx, row ->
                 if (idx > 0) {
                     HorizontalDivider(
                         color = waveColors.cardBorder.copy(alpha = 0.45f),
                         thickness = 0.6.dp
                     )
                 }
-                val task = node.taskWithDetails.task
-                val category = node.taskWithDetails.category
-                val catColor = category?.colorHex?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
-                val isStart = node.nodeType == TimelineNodeType.START
-                val typeAccent = if (isStart) waveColors.startNodeColor else waveColors.deadlineNodeColor
-                val countdown = remember(node.timestampMillis, nowMillis, node.nodeType, task.isCompleted) {
-                    UrgencyCalculator.formatCountdown(
-                        targetMillis = node.timestampMillis,
-                        nowMillis = nowMillis,
-                        nodeType = node.nodeType,
-                        isCompleted = task.isCompleted
-                    )
-                }
+                val catColor = Color(row.categoryColorArgb)
+                val typeAccent = if (row.isStart) waveColors.startNodeColor else waveColors.deadlineNodeColor
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -2168,12 +2505,12 @@ private fun VerticalSimultaneousGroupCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .alpha(if (node.isDimmed) 0.35f else if (task.isCompleted) 0.62f else 1f)
+                        .alpha(if (row.isDimmed) 0.35f else if (row.isCompleted) 0.62f else 1f)
                         .combinedClickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            onClick = { onNodeClick(task.id) },
-                            onLongClick = { onNodeFocusToggle(task.id) }
+                            onClick = { onNodeClick(row.taskId) },
+                            onLongClick = { onNodeFocusToggle(row.taskId) }
                         )
                 ) {
                     Column(
@@ -2185,23 +2522,23 @@ private fun VerticalSimultaneousGroupCard(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Canvas(modifier = Modifier.size(5.5.dp)) {
-                                if (isStart) drawCircle(color = typeAccent)
+                                if (row.isStart) drawCircle(color = typeAccent)
                                 else drawPath(path = vDiamondPath(center, size.minDimension / 2f), color = typeAccent)
                             }
                             Text(
-                                text = node.nodeType.shortLabel,
+                                text = row.shortTypeLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
                                 fontWeight = FontWeight.Bold,
                                 color = typeAccent
                             )
                             Text(
-                                text = task.title,
-                                style = MaterialTheme.typography.labelLarge.copy(fontSize = if (isCompact) 11.5.sp else 12.5.sp),
+                                text = row.title,
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                textDecoration = if (task.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
+                                textDecoration = if (row.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -2210,16 +2547,16 @@ private fun VerticalSimultaneousGroupCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = countdown,
+                                text = row.countdownText,
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            if (category != null) {
+                            if (row.categoryName != null) {
                                 Text(
-                                    text = category.name,
+                                    text = row.categoryName,
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
                                     color = catColor.copy(alpha = 0.85f),
                                     maxLines = 1
@@ -2229,16 +2566,16 @@ private fun VerticalSimultaneousGroupCard(
                     }
 
                     Surface(
-                        onClick = { onToggleComplete(task.id, task.isCompleted) },
+                        onClick = { onToggleComplete(row.taskId, row.isCompleted) },
                         shape = CircleShape,
-                        color = if (task.isCompleted) waveColors.startNodeColor else Color.Transparent,
+                        color = if (row.isCompleted) waveColors.startNodeColor else Color.Transparent,
                         border = BorderStroke(
                             1.2.dp,
-                            if (task.isCompleted) waveColors.startNodeColor else catColor.copy(alpha = 0.55f)
+                            if (row.isCompleted) waveColors.startNodeColor else catColor.copy(alpha = 0.55f)
                         ),
                         modifier = Modifier.size(17.dp)
                     ) {
-                        if (task.isCompleted) {
+                        if (row.isCompleted) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
@@ -2252,7 +2589,7 @@ private fun VerticalSimultaneousGroupCard(
                 }
             }
 
-            if (column.nodes.size > 3) {
+            if (model.totalNodeCount > 3) {
                 Surface(
                     onClick = onOpenAll,
                     shape = RoundedCornerShape(8.dp),
@@ -2260,7 +2597,7 @@ private fun VerticalSimultaneousGroupCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "还有 ${column.nodes.size - 3} 个同时刻节点 · 点击查看全部",
+                        text = "还有 ${model.totalNodeCount - 3} 个同时刻节点 · 点击查看全部",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
@@ -2275,43 +2612,26 @@ private fun VerticalSimultaneousGroupCard(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SleekVerticalNodeCard(
-    node: WaveNodeLayout,
-    nowMillis: Long,
-    isCompact: Boolean,
-    isFocused: Boolean,
+    model: VerticalSingleCardModel,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onToggleComplete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val waveColors = LocalWaveLineColors.current
-    val task = node.taskWithDetails.task
-    val category = node.taskWithDetails.category
-    val categoryColor = category?.colorHex?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
-    val isStart = node.nodeType == TimelineNodeType.START
-    val typeAccent = if (isStart) waveColors.startNodeColor else waveColors.deadlineNodeColor
+    val categoryColor = Color(model.categoryColorArgb)
+    val typeAccent = if (model.isStart) waveColors.startNodeColor else waveColors.deadlineNodeColor
+    val isFocused = model.isFocused
+    val isHero = model.tier == VerticalCardTier.HERO
+    val isCompactTier = model.tier == VerticalCardTier.COMPACT
 
-    val urgencyColor = when (node.urgency) {
+    val urgencyColor = when (model.urgency) {
         TaskUrgency.COMPLETED -> waveColors.completedMutedColor
         TaskUrgency.OVERDUE -> waveColors.overdueColor
         TaskUrgency.CRITICAL -> waveColors.deadlineNodeColor
         TaskUrgency.IN_PROGRESS -> waveColors.inProgressColor
         TaskUrgency.SOON -> waveColors.soonColor
         TaskUrgency.UPCOMING -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-
-    val countdownText = remember(node.timestampMillis, nowMillis, node.nodeType, task.isCompleted) {
-        UrgencyCalculator.formatCountdown(
-            targetMillis = node.timestampMillis,
-            nowMillis = nowMillis,
-            nodeType = node.nodeType,
-            isCompleted = task.isCompleted
-        )
-    }
-    val timeClockOnly = remember(node.timestampMillis) {
-        Instant.ofEpochMilli(node.timestampMillis)
-            .atZone(ZoneId.systemDefault())
-            .format(DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA))
     }
 
     val interactionSource = remember { MutableInteractionSource() }
@@ -2322,37 +2642,36 @@ private fun SleekVerticalNodeCard(
             isFocused -> 1.02f
             else -> 1f
         },
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
         label = "v_sleek_scale"
     )
     val cardAlpha by animateFloatAsState(
         targetValue = when {
-            node.isDimmed -> 0.24f
-            task.isCompleted -> 0.62f
+            model.isDimmed -> 0.24f
+            model.isCompleted -> 0.68f
             else -> 1f
         },
         animationSpec = tween(180),
         label = "v_sleek_alpha"
     )
     val checkFillColor by animateColorAsState(
-        targetValue = if (task.isCompleted) waveColors.startNodeColor else Color.Transparent,
+        targetValue = if (model.isCompleted) waveColors.startNodeColor else Color.Transparent,
         animationSpec = tween(180),
         label = "v_check_fill"
     )
 
-    val borderColor = when {
+    val borderBaseColor = when {
         isFocused -> categoryColor
-        node.urgency == TaskUrgency.OVERDUE && !task.isCompleted -> waveColors.overdueColor.copy(alpha = 0.68f)
-        node.urgency == TaskUrgency.CRITICAL && !task.isCompleted -> typeAccent.copy(alpha = 0.50f)
-        else -> waveColors.cardBorder.copy(alpha = 0.78f)
+        model.urgency == TaskUrgency.OVERDUE && !model.isCompleted -> waveColors.overdueColor.copy(alpha = 0.78f)
+        model.urgency == TaskUrgency.CRITICAL && !model.isCompleted -> typeAccent.copy(alpha = 0.62f)
+        isHero -> lerp(waveColors.cardBorder, categoryColor, 0.34f)
+        else -> waveColors.cardBorder.copy(alpha = 0.80f)
     }
 
-    val tintMix = Color(
-        red = (waveColors.cardSurface.red * 0.91f + categoryColor.red * 0.09f).coerceIn(0f, 1f),
-        green = (waveColors.cardSurface.green * 0.91f + categoryColor.green * 0.09f).coerceIn(0f, 1f),
-        blue = (waveColors.cardSurface.blue * 0.91f + categoryColor.blue * 0.09f).coerceIn(0f, 1f),
-        alpha = 0.96f
-    )
+    val glassTopLeft = lerp(waveColors.cardSurface, Color.White, if (isHero) 0.08f else 0.05f).copy(alpha = 0.96f)
+    val glassBottomRight = lerp(waveColors.cardSurface, categoryColor, if (isHero) 0.13f else 0.07f).copy(alpha = 0.95f)
+    val rimHighlight = lerp(borderBaseColor, Color.White, if (isFocused) 0.42f else 0.32f)
+    val rimTail = borderBaseColor.copy(alpha = if (isFocused) 0.85f else 0.42f)
 
     Box(
         modifier = modifier
@@ -2362,32 +2681,61 @@ private fun SleekVerticalNodeCard(
                 alpha = cardAlpha
             }
             .drawWithCache {
-                val beakW = V_BEAK_WIDTH_DP.toPx()
-                val bodyLeft = beakW
-                val path = buildLeftBeakSpeechPath(
-                    bodyLeft = bodyLeft,
-                    width = size.width,
-                    height = size.height,
-                    cornerRadius = 13.dp.toPx(),
-                    beakTipY = size.height * 0.5f,
-                    beakHalfHeight = 8.dp.toPx()
-                )
+                val radius = (if (isCompactTier) 18.dp else if (isHero) 16.dp else 15.dp).toPx().coerceAtMost(size.height * 0.44f)
+                val corner = CornerRadius(radius, radius)
                 val fillBrush = Brush.linearGradient(
-                    colors = listOf(waveColors.cardSurface.copy(alpha = 0.96f), tintMix),
-                    start = Offset(bodyLeft, 0f),
+                    colors = listOf(glassTopLeft, glassBottomRight),
+                    start = Offset.Zero,
                     end = Offset(size.width, size.height)
                 )
-                val glowStroke = Stroke(width = if (isFocused) 5.5.dp.toPx() else 3.dp.toPx())
-                val borderStroke = Stroke(width = if (isFocused) 1.4.dp.toPx() else 0.85.dp.toPx(), join = StrokeJoin.Round)
+                val auroraWash = Brush.radialGradient(
+                    colors = listOf(
+                        (if (model.urgency == TaskUrgency.OVERDUE && !model.isCompleted) waveColors.overdueColor else typeAccent)
+                            .copy(alpha = if (isHero) 0.14f else 0.08f),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.14f, size.height * 0.16f),
+                    radius = size.width * 0.55f
+                )
+                val rimBrush = Brush.linearGradient(
+                    colors = listOf(rimHighlight, borderBaseColor, rimTail),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height)
+                )
+                val glowStroke = Stroke(width = if (isFocused) 6.dp.toPx() else if (isHero) 3.5.dp.toPx() else 2.2.dp.toPx())
+                val borderStroke = Stroke(width = if (isFocused) 1.5.dp.toPx() else if (isHero) 1.1.dp.toPx() else 0.9.dp.toPx())
+                val dockY = size.height * 0.5f
+                val claspHaloR = 4.8.dp.toPx()
+                val claspCoreR = 2.4.dp.toPx()
+                val claspWhiteR = 1.dp.toPx()
 
                 onDrawBehind {
-                    drawPath(
-                        path = path,
-                        color = categoryColor.copy(alpha = if (isFocused) 0.22f else 0.06f),
+                    drawRoundRect(
+                        color = (if (model.urgency == TaskUrgency.OVERDUE && !model.isCompleted) waveColors.overdueColor else categoryColor)
+                            .copy(alpha = if (isFocused) 0.24f else if (isHero) 0.10f else 0.05f),
+                        cornerRadius = corner,
                         style = glowStroke
                     )
-                    drawPath(path = path, brush = fillBrush)
-                    drawPath(path = path, color = borderColor, style = borderStroke)
+                    drawRoundRect(brush = fillBrush, cornerRadius = corner)
+                    drawRoundRect(brush = auroraWash, cornerRadius = corner)
+                    drawRoundRect(brush = rimBrush, cornerRadius = corner, style = borderStroke)
+
+                    // Left-rim subtle magnetic clasp glow where filament docks
+                    val arcHalfH = 12.dp.toPx().coerceAtMost(size.height * 0.24f)
+                    drawLine(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, typeAccent.copy(alpha = 0.72f), Color.Transparent),
+                            startY = dockY - arcHalfH,
+                            endY = dockY + arcHalfH
+                        ),
+                        start = Offset(0f, dockY - arcHalfH),
+                        end = Offset(0f, dockY + arcHalfH),
+                        strokeWidth = 1.8.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    drawCircle(color = typeAccent.copy(alpha = 0.34f), radius = claspHaloR, center = Offset(0f, dockY))
+                    drawCircle(color = typeAccent, radius = claspCoreR, center = Offset(0f, dockY))
+                    drawCircle(color = Color.White, radius = claspWhiteR, center = Offset(0f, dockY))
                 }
             }
             .combinedClickable(
@@ -2397,10 +2745,8 @@ private fun SleekVerticalNodeCard(
                 onLongClick = onLongClick
             )
             .padding(
-                start = V_BEAK_WIDTH_DP + 9.dp,
-                end = 9.dp,
-                top = if (isCompact) 5.dp else 7.dp,
-                bottom = if (isCompact) 5.dp else 7.dp
+                horizontal = 11.dp,
+                vertical = if (isCompactTier) 5.5.dp else if (isHero) 7.5.dp else 6.5.dp
             )
     ) {
         Column(
@@ -2417,26 +2763,36 @@ private fun SleekVerticalNodeCard(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Canvas(modifier = Modifier.size(6.dp)) {
-                        if (isStart) drawCircle(color = typeAccent)
-                        else drawPath(path = vDiamondPath(center, size.minDimension / 2f), color = typeAccent)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(typeAccent.copy(alpha = if (isCompactTier) 0.09f else 0.14f))
+                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                    ) {
+                        Canvas(modifier = Modifier.size(5.5.dp)) {
+                            if (model.isStart) drawCircle(color = typeAccent)
+                            else drawPath(path = vDiamondPath(center, size.minDimension / 2f), color = typeAccent)
+                        }
+                        Text(
+                            text = model.timeClockOnly,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = if (isCompactTier) 10.5.sp else 11.5.sp,
+                                lineHeight = 13.sp
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            color = typeAccent
+                        )
+                        Text(
+                            text = model.shortTypeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+                            color = typeAccent.copy(alpha = 0.82f),
+                            fontWeight = FontWeight.Bold
+                        )
                     }
-                    Text(
-                        text = timeClockOnly,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = if (isCompact) 11.sp else 12.sp
-                        ),
-                        fontWeight = FontWeight.Bold,
-                        color = typeAccent
-                    )
-                    Text(
-                        text = node.nodeType.shortLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                        color = typeAccent.copy(alpha = 0.80f),
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    if (node.isPaired) {
+                    if (model.isPaired) {
                         Icon(
                             imageVector = Icons.Rounded.Link,
                             contentDescription = "起止相连",
@@ -2444,14 +2800,25 @@ private fun SleekVerticalNodeCard(
                             modifier = Modifier.size(11.dp)
                         )
                     }
-                    if (category != null) {
-                        Text(
-                            text = category.name,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    if (model.categoryName != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(4.5.dp)
+                                    .clip(CircleShape)
+                                    .background(categoryColor.copy(alpha = 0.85f))
+                            )
+                            Text(
+                                text = model.categoryName,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
@@ -2461,11 +2828,11 @@ private fun SleekVerticalNodeCard(
                     color = checkFillColor,
                     border = BorderStroke(
                         width = 1.25.dp,
-                        color = if (task.isCompleted) waveColors.startNodeColor else categoryColor.copy(alpha = 0.55f)
+                        color = if (model.isCompleted) waveColors.startNodeColor else categoryColor.copy(alpha = 0.60f)
                     ),
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(if (isCompactTier) 16.5.dp else 18.dp)
                 ) {
-                    if (task.isCompleted) {
+                    if (model.isCompleted) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.Check,
@@ -2479,16 +2846,16 @@ private fun SleekVerticalNodeCard(
             }
 
             Text(
-                text = task.title,
+                text = model.title,
                 style = MaterialTheme.typography.titleSmall.copy(
-                    fontSize = if (isCompact) 12.5.sp else 13.5.sp,
-                    lineHeight = if (isCompact) 15.sp else 16.5.sp
+                    fontSize = if (isHero) 13.5.sp else if (isCompactTier) 12.sp else 13.sp,
+                    lineHeight = if (isHero) 16.5.sp else 15.sp
                 ),
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                textDecoration = if (task.isCompleted) TextDecoration.LineThrough else TextDecoration.None
+                textDecoration = if (model.isCompleted) TextDecoration.LineThrough else TextDecoration.None
             )
 
             Row(
@@ -2497,9 +2864,9 @@ private fun SleekVerticalNodeCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = countdownText,
+                    text = model.countdownText,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                    fontWeight = if (node.urgency == TaskUrgency.OVERDUE || node.urgency == TaskUrgency.CRITICAL) {
+                    fontWeight = if (model.urgency == TaskUrgency.OVERDUE || model.urgency == TaskUrgency.CRITICAL) {
                         FontWeight.Bold
                     } else {
                         FontWeight.Medium
@@ -2510,7 +2877,7 @@ private fun SleekVerticalNodeCard(
                     modifier = Modifier.weight(1f)
                 )
 
-                if (node.taskWithDetails.totalSubtaskCount > 0) {
+                if (model.totalSubtasks > 0) {
                     Spacer(modifier = Modifier.width(6.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -2518,18 +2885,17 @@ private fun SleekVerticalNodeCard(
                     ) {
                         LinearProgressIndicator(
                             progress = {
-                                node.taskWithDetails.completedSubtaskCount.toFloat() /
-                                    node.taskWithDetails.totalSubtaskCount.coerceAtLeast(1).toFloat()
+                                model.completedSubtasks.toFloat() / model.totalSubtasks.coerceAtLeast(1).toFloat()
                             },
                             color = categoryColor,
                             trackColor = categoryColor.copy(alpha = 0.18f),
                             modifier = Modifier
-                                .width(28.dp)
+                                .width(32.dp)
                                 .height(3.5.dp)
                                 .clip(RoundedCornerShape(999.dp))
                         )
                         Text(
-                            text = "${node.taskWithDetails.completedSubtaskCount}/${node.taskWithDetails.totalSubtaskCount}",
+                            text = "${model.completedSubtasks}/${model.totalSubtasks}",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontSize = 9.5.sp),
                             fontWeight = FontWeight.Bold,
                             color = categoryColor
@@ -2538,61 +2904,5 @@ private fun SleekVerticalNodeCard(
                 }
             }
         }
-    }
-}
-
-private fun buildLeftBeakSpeechPath(
-    bodyLeft: Float,
-    width: Float,
-    height: Float,
-    cornerRadius: Float,
-    beakTipY: Float,
-    beakHalfHeight: Float
-): Path {
-    val r = cornerRadius.coerceAtMost(height * 0.42f)
-    val clampedTipY = beakTipY.coerceIn(r + beakHalfHeight + 3f, height - r - beakHalfHeight - 3f)
-
-    return Path().apply {
-        moveTo(bodyLeft + r, 0f)
-        lineTo(width - r, 0f)
-        arcTo(
-            rect = Rect(width - 2 * r, 0f, width, 2 * r),
-            startAngleDegrees = -90f,
-            sweepAngleDegrees = 90f,
-            forceMoveTo = false
-        )
-        lineTo(width, height - r)
-        arcTo(
-            rect = Rect(width - 2 * r, height - 2 * r, width, height),
-            startAngleDegrees = 0f,
-            sweepAngleDegrees = 90f,
-            forceMoveTo = false
-        )
-        lineTo(bodyLeft + r, height)
-        arcTo(
-            rect = Rect(bodyLeft, height - 2 * r, bodyLeft + 2 * r, height),
-            startAngleDegrees = 90f,
-            sweepAngleDegrees = 90f,
-            forceMoveTo = false
-        )
-        lineTo(bodyLeft, clampedTipY + beakHalfHeight)
-        cubicTo(
-            bodyLeft, clampedTipY + beakHalfHeight * 0.42f,
-            0f, clampedTipY + beakHalfHeight * 0.22f,
-            0f, clampedTipY
-        )
-        cubicTo(
-            0f, clampedTipY - beakHalfHeight * 0.22f,
-            bodyLeft, clampedTipY - beakHalfHeight * 0.42f,
-            bodyLeft, clampedTipY - beakHalfHeight
-        )
-        lineTo(bodyLeft, r)
-        arcTo(
-            rect = Rect(bodyLeft, 0f, bodyLeft + 2 * r, 2 * r),
-            startAngleDegrees = 180f,
-            sweepAngleDegrees = 90f,
-            forceMoveTo = false
-        )
-        close()
     }
 }

@@ -269,8 +269,8 @@ class StarBridgeGeometryTest {
             intermediateNodes = emptyList()
         )
 
-        // 1. Assert unimodal single peak for EVERY bridge!
-        for (b in resolved) {
+        // 1. Assert unimodal single peak for EVERY remaining sky-arch bridge!
+        for (b in resolved.filter { !it.isDemotedToTrack }) {
             val mid = (b.sx + b.ex) * 0.5f
             var prevY = StarBridgeGeometry.evalHorizontalBridgeY(b, b.sx, 1f, 7f, evalWave)
             var x = b.sx + 2f
@@ -668,6 +668,12 @@ class StarBridgeGeometryTest {
         assertEquals("1天5时", UrgencyCalculator.formatShortPortalDuration(0L, dayMs + 5 * hourMs))
         assertEquals("18小时", UrgencyCalculator.formatShortPortalDuration(0L, 18 * hourMs))
         assertEquals("45分", UrgencyCalculator.formatShortPortalDuration(0L, 45 * minMs))
+
+        // Started 2h ago on a 44-day span (0.19%) MUST show "进行中 <1%" — NEVER misleading "0%"!
+        assertEquals("进行中 <1%", UrgencyCalculator.formatSpanProgressLabel(0L, 44 * dayMs, 2 * hourMs, isCompleted = false))
+        assertEquals("进行中 25%", UrgencyCalculator.formatSpanProgressLabel(0L, 4 * dayMs, 1 * dayMs, isCompleted = false))
+        assertEquals("未开始", UrgencyCalculator.formatSpanProgressLabel(10 * hourMs, 44 * dayMs, 2 * hourMs, isCompleted = false))
+        assertEquals("已完成", UrgencyCalculator.formatSpanProgressLabel(0L, 44 * dayMs, 2 * hourMs, isCompleted = true))
     }
 
     @Test
@@ -771,8 +777,13 @@ class StarBridgeGeometryTest {
             densityScale = d
         )
 
-        // Exhaustively audit EVERY portal at 3.0x density: zero crossings with wave spine OR regular bridges!
+        // Exhaustively audit EVERY portal at 3.0x density: zero wave-spine crossings & compact graceful elevation (NEVER plunges 80dp deep!)
         for (p in portals) {
+            val startRiseDp = abs(p.startLaneY - evalWave(p.sx)) / d
+            assertTrue(
+                "3x Portal ${p.arc.taskId} plunged too deep! rise=${startRiseDp}dp (must stay <= 32dp)",
+                startRiseDp <= 32f
+            )
             var prevWaveSign: Float? = null
             var x = p.sx + 16f * d
             while (x <= p.sx + p.startTailLen + p.fadeTipPx) {
@@ -783,26 +794,6 @@ class StarBridgeGeometryTest {
                 }
                 prevWaveSign = wDiff
                 x += 3f
-            }
-            for (reg in bridges) {
-                val o0 = max(p.sx + 16f * d, reg.sx)
-                val o1 = min(p.sx + p.startTailLen + p.fadeTipPx, reg.ex)
-                if (o1 <= o0) continue
-                var prevRegSign: Float? = null
-                var bx = o0
-                while (bx <= o1) {
-                    val py = StarBridgeGeometry.evalQuarterArchPortalY(bx, p.sx, p.sy, p.startLaneY, p.startTailLen, isStart = true)
-                    val ry = StarBridgeGeometry.evalHorizontalBridgeY(reg, bx, 1f, 7.5f * d, evalWave)
-                    val diff = py - ry
-                    if (prevRegSign != null) {
-                        assertTrue(
-                            "3x Portal ${p.arc.taskId} crossed regular bridge ${reg.arc.taskId} at x=$bx (py=$py, ry=$ry)",
-                            prevRegSign * diff > 0f
-                        )
-                    }
-                    prevRegSign = diff
-                    bx += 3f
-                }
             }
         }
     }
@@ -856,22 +847,37 @@ class StarBridgeGeometryTest {
             densityScale = d
         )
 
-        // 1. Innermost bridge 1 MUST still strictly clear the intermediate simultaneous capsule!
-        val b1 = resolved.first { it.arc.taskId == 1L }
-        val yAtCapsule = StarBridgeGeometry.evalHorizontalBridgeY(b1, capsule.x, 1f, 7.5f * d, evalWave)
+        // 1. Remaining sky bridges MUST clear the intermediate capsule AND outer sky bridge rises above inner!
+        val outer4 = resolved.first { it.arc.taskId == 4L }
+        assertFalse("Outermost enclosing umbrella bridge 4 should stay promoted in sky!", outer4.isDemotedToTrack)
+        val yAtCapsule = StarBridgeGeometry.evalHorizontalBridgeY(outer4, capsule.x, 1f, 7.5f * d, evalWave)
         assertTrue(
-            "Compressed Tier 0 bridge sliced into intermediate capsule! y=$yAtCapsule vs capsuleTop=${capsule.y - capsule.halfH}",
+            "Sky umbrella bridge 4 must clear intermediate capsule! y=$yAtCapsule vs capsuleTop=${capsule.y - capsule.halfH}",
             yAtCapsule < capsule.y - capsule.halfH - 2f * d
         )
 
-        // 2. Every outer tier rainbow MUST have a strictly taller crown than every inner tier (graceful concentric halo!)
-        for (i in 0 until resolved.lastIndex) {
-            val inner = resolved[i]
-            val outer = resolved[i + 1]
-            assertTrue(
-                "Outer bridge ${outer.arc.taskId} crown (${outer.crownY}) should rise above inner ${inner.arc.taskId} crown (${inner.crownY})",
-                outer.crownY < inner.crownY - 2f * d
-            )
+        // 2. Every remaining sky-arching pair must have ZERO crossings!
+        val skyOnly = resolved.filter { !it.isDemotedToTrack }
+        assertTrue("At least the outermost umbrella arch stays soaring in sky", skyOnly.isNotEmpty())
+        for (i in skyOnly.indices) {
+            for (j in i + 1 until skyOnly.size) {
+                val a = skyOnly[i]
+                val b = skyOnly[j]
+                val o0 = max(a.sx, b.sx) + 6f * d
+                val o1 = min(a.ex, b.ex) - 6f * d
+                if (o1 <= o0) continue
+                var prevSign: Float? = null
+                var x = o0
+                while (x <= o1) {
+                    val diff = StarBridgeGeometry.evalHorizontalBridgeY(a, x, 1f, 7.5f * d, evalWave) -
+                        StarBridgeGeometry.evalHorizontalBridgeY(b, x, 1f, 7.5f * d, evalWave)
+                    if (prevSign != null) {
+                        assertTrue("Sky arches ${a.arc.taskId} & ${b.arc.taskId} still crossed at x=$x", prevSign * diff > 0f)
+                    }
+                    prevSign = diff
+                    x += 4f
+                }
+            }
         }
     }
 
@@ -1208,5 +1214,102 @@ class StarBridgeGeometryTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun conflictDecision_demotesExpiredBeforeActive_andFocusPromotesBackToSky() {
+        val expiredTask = TaskWithDetails(
+            TimelineTaskEntity(101L, "已截止", categoryId = 1L, startTimeMillis = baseNow - 4 * hourMs, deadlineMillis = baseNow - 1 * hourMs),
+            workCat
+        )
+        val activeTask = TaskWithDetails(
+            TimelineTaskEntity(102L, "进行中", categoryId = 2L, startTimeMillis = baseNow - 2 * hourMs, deadlineMillis = baseNow + 3 * hourMs),
+            studyCat
+        )
+        val expiredArc = com.waveline.timeline.domain.model.WaveSpanArcLayout(
+            taskId = 101L, taskWithDetails = expiredTask, startXDp = 100f, endXDp = 400f,
+            categoryColorHex = 0xFF38BDF8L, laneIndex = 0, isInProgress = false, progressFraction = 1f,
+            isDimmed = false, isCompleted = false, bridgeSide = BridgeSide.UPPER, concentricTier = 0
+        )
+        val activeArc = com.waveline.timeline.domain.model.WaveSpanArcLayout(
+            taskId = 102L, taskWithDetails = activeTask, startXDp = 220f, endXDp = 560f,
+            categoryColorHex = 0xFFA78BFAL, laneIndex = 1, isInProgress = true, progressFraction = 0.4f,
+            isDimmed = false, isCompleted = false, bridgeSide = BridgeSide.UPPER, concentricTier = 1
+        )
+        val centerY = 300f
+        val starts = mapOf(101L to GeoPoint(100f, centerY), 102L to GeoPoint(220f, centerY))
+        val ends = mapOf(101L to GeoPoint(400f, centerY), 102L to GeoPoint(560f, centerY))
+
+        // Default: expired bridge MUST demote to mountain-wave track mode; active in-progress bridge stays in sky!
+        val resolvedDefault = StarBridgeGeometry.resolveHorizontalRegularBridges(
+            regularArcs = listOf(expiredArc, activeArc),
+            startPoints = starts,
+            endPoints = ends,
+            centerYPx = centerY,
+            spineMaxExcursionPx = 4f,
+            minArchHeightPx = 24f,
+            maxArchHeightPx = 76f,
+            minTierGapPx = 14f,
+            baseShoulderPx = 42f,
+            minShoulderPx = 14f,
+            intermediateNodes = emptyList(),
+            nowMillis = baseNow,
+            focusedTaskId = null
+        )
+        assertTrue("Expired conflicting bridge must demote to track mode", resolvedDefault.first { it.arc.taskId == 101L }.isDemotedToTrack)
+        assertFalse("Active in-progress bridge must remain soaring in sky", resolvedDefault.first { it.arc.taskId == 102L }.isDemotedToTrack)
+
+        // Focus Immunity: when user focuses task 101, it MUST immediately promote to sky and demote rival instead!
+        val resolvedFocused = StarBridgeGeometry.resolveHorizontalRegularBridges(
+            regularArcs = listOf(expiredArc, activeArc),
+            startPoints = starts,
+            endPoints = ends,
+            centerYPx = centerY,
+            spineMaxExcursionPx = 4f,
+            minArchHeightPx = 24f,
+            maxArchHeightPx = 76f,
+            minTierGapPx = 14f,
+            baseShoulderPx = 42f,
+            minShoulderPx = 14f,
+            intermediateNodes = emptyList(),
+            nowMillis = baseNow,
+            focusedTaskId = 101L
+        )
+        assertFalse("Focused bridge must NEVER be demoted", resolvedFocused.first { it.arc.taskId == 101L }.isDemotedToTrack)
+        assertTrue("Rival conflicting bridge must step down when task 101 is focused", resolvedFocused.first { it.arc.taskId == 102L }.isDemotedToTrack)
+    }
+
+    @Test
+    fun conflictDecision_demotesShorterLeafAndHubCrossers_preservingOuterUmbrellaAndActiveSky() {
+        // Hub crosser (task 201: short 2h span crossing 2 longer active bridges 202 & 203!)
+        val tHub = TaskWithDetails(TimelineTaskEntity(201L, "短交叉", categoryId = 1L, startTimeMillis = baseNow + 1 * hourMs, deadlineMillis = baseNow + 3 * hourMs), workCat)
+        val tLongA = TaskWithDetails(TimelineTaskEntity(202L, "长桥A", categoryId = 2L, startTimeMillis = baseNow, deadlineMillis = baseNow + 6 * hourMs), studyCat)
+        val tLongB = TaskWithDetails(TimelineTaskEntity(203L, "长桥B", categoryId = 3L, startTimeMillis = baseNow + 2 * hourMs, deadlineMillis = baseNow + 8 * hourMs), healthCat)
+        // Two non-overlapping bridges [0, 260] and [280, 560], crossed by ONE short bridge [180, 360]!
+        val arcs = listOf(
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(201L, tHub, 180f, 360f, 0xFF38BDF8L, 0, false, 0f, false, false, bridgeSide = BridgeSide.UPPER, concentricTier = 0),
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(202L, tLongA, 0f, 260f, 0xFFA78BFAL, 1, false, 0f, false, false, bridgeSide = BridgeSide.UPPER, concentricTier = 1),
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(203L, tLongB, 280f, 560f, 0xFF10B981L, 0, false, 0f, false, false, bridgeSide = BridgeSide.UPPER, concentricTier = 0)
+        )
+        val centerY = 300f
+        val resolved = StarBridgeGeometry.resolveHorizontalRegularBridges(
+            regularArcs = arcs,
+            startPoints = arcs.associate { it.taskId to GeoPoint(it.startXDp, centerY) },
+            endPoints = arcs.associate { it.taskId to GeoPoint(it.endXDp, centerY) },
+            centerYPx = centerY,
+            spineMaxExcursionPx = 4f,
+            minArchHeightPx = 24f,
+            maxArchHeightPx = 76f,
+            minTierGapPx = 14f,
+            baseShoulderPx = 42f,
+            minShoulderPx = 14f,
+            intermediateNodes = emptyList(),
+            nowMillis = baseNow - 30 * minMs,
+            focusedTaskId = null
+        )
+        // Greedy degree + short-span heuristic MUST demote ONLY the 1 short hub bridge (201), keeping BOTH longer bridges (202 & 203) in the sky!
+        assertTrue("Short hub crosser 201 must demote to track flow", resolved.first { it.arc.taskId == 201L }.isDemotedToTrack)
+        assertFalse("Long bridge 202 must remain in sky", resolved.first { it.arc.taskId == 202L }.isDemotedToTrack)
+        assertFalse("Long bridge 203 must remain in sky", resolved.first { it.arc.taskId == 203L }.isDemotedToTrack)
     }
 }

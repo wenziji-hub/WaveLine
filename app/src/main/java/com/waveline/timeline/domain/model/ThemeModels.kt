@@ -20,8 +20,8 @@ enum class WaveCurveStyle(
     val displayName: String,
     val shortDesc: String
 ) {
-    HORIZON_ARC("星桥轨", "极简地平与拱形跨弧"),
     ORGANIC_HILLS("山峦峰", "高低错落的自然起伏"),
+    HORIZON_ARC("星桥轨", "极简地平与拱形跨弧"),
     SINE_TIDE("潮汐波", "舒缓优雅的经典正弦"),
     RIBBON_STEPS("丝带阶", "平缓托台与柔美S弯"),
     PULSE_BEAT("节拍脉", "富有张力的律动脉冲")
@@ -47,7 +47,7 @@ enum class TimeScale(val label: String, val pixelsPerHourDp: Float) {
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val palette: AppThemePalette = AppThemePalette.AURORA,
-    val curveStyle: WaveCurveStyle = WaveCurveStyle.HORIZON_ARC,
+    val curveStyle: WaveCurveStyle = WaveCurveStyle.ORGANIC_HILLS,
     val orientationMode: TimelineOrientationMode = TimelineOrientationMode.AUTO,
     val layoutMode: TimelineLayoutMode = TimelineLayoutMode.PEAK_TROUGH,
     val timeScale: TimeScale = TimeScale.DAY,
