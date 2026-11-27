@@ -457,46 +457,28 @@ object WaveLayoutEngine {
             }
         }
 
-        // Assign 2-sided non-crossing nesting tracks to regular spans:
-        //   - Even laneIndex (0, 2, 4...) = UPPER SKY, track = laneIndex / 2
-        //   - Odd  laneIndex (1, 3, 5...) = LOWER SKY, track = laneIndex / 2
-        // Sorting shortest spans first guarantees enclosing outer spans ALWAYS fly above inner spans (ZERO nested crossings),
-        // while routing interleaving spans to opposite skies eliminates crossing intersections!
+        // Assign prime Star Bridge lanes ONLY to short/medium spans so multi-week tasks never crowd out daily bridges!
         val regularSpans = unsortedSpans.filter { !it.isLongSpan }
-            .sortedWith(compareBy<WaveSpanArcLayout>({ it.endXDp - it.startXDp }, { it.startXDp }, { it.taskId }))
+            .sortedWith(compareBy<WaveSpanArcLayout>({ it.startXDp }, { it.endXDp }))
         val longSpans = unsortedSpans.filter { it.isLongSpan }
-            .sortedWith(compareBy<WaveSpanArcLayout>({ it.startXDp }, { it.endXDp }, { it.taskId }))
+            .sortedWith(compareBy<WaveSpanArcLayout>({ it.startXDp }, { it.endXDp }))
 
-        fun interleaves(a: WaveSpanArcLayout, b: WaveSpanArcLayout): Boolean {
-            return (a.startXDp < b.startXDp && b.startXDp < a.endXDp && a.endXDp < b.endXDp) ||
-                (b.startXDp < a.startXDp && a.startXDp < b.endXDp && b.endXDp < a.endXDp)
-        }
-
-        fun overlapsHorizontally(a: WaveSpanArcLayout, b: WaveSpanArcLayout): Boolean {
-            return a.startXDp < b.endXDp + 14f && b.startXDp < a.endXDp + 14f
-        }
-
-        val upperPlaced = mutableListOf<WaveSpanArcLayout>()
-        val lowerPlaced = mutableListOf<WaveSpanArcLayout>()
+        val laneEndXs = mutableListOf<Float>()
         val assignedRegular = regularSpans.map { span ->
-            val upperCrossings = upperPlaced.count { interleaves(it, span) }
-            val lowerCrossings = lowerPlaced.count { interleaves(it, span) }
-            val upperTrack = (upperPlaced.filter { overlapsHorizontally(it, span) }
-                .maxOfOrNull { it.laneIndex / 2 } ?: -1) + 1
-            val lowerTrack = (lowerPlaced.filter { overlapsHorizontally(it, span) }
-                .maxOfOrNull { it.laneIndex / 2 } ?: -1) + 1
-
-            val chooseUpper = when {
-                upperCrossings != lowerCrossings -> upperCrossings < lowerCrossings
-                upperTrack != lowerTrack -> upperTrack < lowerTrack
-                else -> upperPlaced.size <= lowerPlaced.size
+            var assignedLane = -1
+            for (lane in laneEndXs.indices) {
+                if (laneEndXs[lane] <= span.startXDp - 12f) {
+                    assignedLane = lane
+                    laneEndXs[lane] = span.endXDp
+                    break
+                }
             }
-
-            val laneIndex = if (chooseUpper) upperTrack * 2 else lowerTrack * 2 + 1
-            val placed = span.copy(laneIndex = laneIndex)
-            if (chooseUpper) upperPlaced.add(placed) else lowerPlaced.add(placed)
-            placed
-        }.sortedWith(compareBy<WaveSpanArcLayout>({ it.startXDp }, { it.endXDp }, { it.taskId }))
+            if (assignedLane == -1) {
+                assignedLane = laneEndXs.size
+                laneEndXs.add(span.endXDp)
+            }
+            span.copy(laneIndex = assignedLane)
+        }
 
         val assignedLong = longSpans.mapIndexed { idx, span ->
             span.copy(laneIndex = idx)
