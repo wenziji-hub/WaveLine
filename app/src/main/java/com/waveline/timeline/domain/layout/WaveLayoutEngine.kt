@@ -28,6 +28,9 @@ object WaveLayoutEngine {
     const val PEAK_TROUGH_HALF_WAVE_DP = 176f
     const val PROPORTIONAL_HALF_WAVE_DP = 166f
     private const val MIN_PROPORTIONAL_ADJACENT_GAP_DP = 112f
+    private const val MAX_PROPORTIONAL_ADJACENT_GAP_DP = 440f
+    private const val LONG_SPAN_DURATION_MS = 72L * 3_600_000L // 3 days+
+    private const val LONG_SPAN_MIN_SLOT_DISTANCE = 4
     private const val DEFAULT_FALLBACK_CATEGORY_COLOR = 0xFF38BDF8L
 
     private data class RawNode(
@@ -261,19 +264,25 @@ object WaveLayoutEngine {
         nowMillis: Long,
         timeScale: TimeScale
     ): List<WaveNodeLayout> {
-        val anchorTime = minOf(rawNodes.first().timestampMillis, nowMillis)
         val result = ArrayList<WaveNodeLayout>(rawNodes.size)
-        var previousX = Float.NEGATIVE_INFINITY
+        var previousX = DEFAULT_START_OFFSET_DP
+        var previousTime = rawNodes.first().timestampMillis
 
         rawNodes.forEachIndexed { index, raw ->
-            val hoursFromAnchor = (raw.timestampMillis - anchorTime).toDouble() / 3_600_000.0
-            val idealX = DEFAULT_START_OFFSET_DP + (hoursFromAnchor * timeScale.pixelsPerHourDp).toFloat()
             val adjustedX = if (index == 0) {
-                idealX
+                DEFAULT_START_OFFSET_DP
             } else {
-                max(idealX, previousX + MIN_PROPORTIONAL_ADJACENT_GAP_DP)
+                val deltaHours = (raw.timestampMillis - previousTime).toDouble() / 3_600_000.0
+                val rawDeltaX = (deltaHours * timeScale.pixelsPerHourDp).toFloat()
+                // Clamp huge multi-week empty gaps so users never swipe across thousands of blank pixels
+                val clampedDelta = rawDeltaX.coerceIn(
+                    MIN_PROPORTIONAL_ADJACENT_GAP_DP,
+                    MAX_PROPORTIONAL_ADJACENT_GAP_DP
+                )
+                previousX + clampedDelta
             }
             previousX = adjustedX
+            previousTime = raw.timestampMillis
 
             val wavePos = if (index % 2 == 0) WavePosition.PEAK else WavePosition.TROUGH
             result.add(
@@ -370,6 +379,10 @@ object WaveLayoutEngine {
                     isCompleted = task.isCompleted
                 )
 
+                val durationMs = (deadlineMillis - startMillis).coerceAtLeast(0L)
+                val slotDist = kotlin.math.abs(deadlineNode.slotIndex - startNode.slotIndex)
+                val isLongSpan = durationMs >= LONG_SPAN_DURATION_MS || slotDist >= LONG_SPAN_MIN_SLOT_DISTANCE
+
                 unsortedSpans.add(
                     WaveSpanArcLayout(
                         taskId = taskId,
@@ -382,18 +395,22 @@ object WaveLayoutEngine {
                         isInProgress = inProgress,
                         progressFraction = progress,
                         isDimmed = startNode.isDimmed && deadlineNode.isDimmed,
-                        isCompleted = task.isCompleted
+                        isCompleted = task.isCompleted,
+                        isLongSpan = isLongSpan,
+                        slotDistance = slotDist
                     )
                 )
             }
         }
 
-        val sortedSpans = unsortedSpans.sortedWith(
-            compareBy<WaveSpanArcLayout>({ it.startXDp }, { it.endXDp })
-        )
-        val laneEndXs = mutableListOf<Float>()
+        // Assign prime Star Bridge lanes ONLY to short/medium spans so multi-week tasks never crowd out daily bridges!
+        val regularSpans = unsortedSpans.filter { !it.isLongSpan }
+            .sortedWith(compareBy<WaveSpanArcLayout>({ it.startXDp }, { it.endXDp }))
+        val longSpans = unsortedSpans.filter { it.isLongSpan }
+            .sortedWith(compareBy<WaveSpanArcLayout>({ it.startXDp }, { it.endXDp }))
 
-        return sortedSpans.map { span ->
+        val laneEndXs = mutableListOf<Float>()
+        val assignedRegular = regularSpans.map { span ->
             var assignedLane = -1
             for (lane in laneEndXs.indices) {
                 if (laneEndXs[lane] <= span.startXDp - 12f) {
@@ -408,6 +425,12 @@ object WaveLayoutEngine {
             }
             span.copy(laneIndex = assignedLane)
         }
+
+        val assignedLong = longSpans.mapIndexed { idx, span ->
+            span.copy(laneIndex = idx)
+        }
+
+        return assignedRegular + assignedLong
     }
 
     private fun buildDayMarkers(

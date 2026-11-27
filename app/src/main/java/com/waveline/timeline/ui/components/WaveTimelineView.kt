@@ -113,8 +113,10 @@ fun WaveTimelineView(
     nowMillis: Long,
     focusedTaskId: Long?,
     scrollToNowSignal: SharedFlow<Unit>,
+    scrollToXSignal: SharedFlow<Float>,
     onNodeClick: (Long) -> Unit,
     onNodeFocusToggle: (Long) -> Unit,
+    onJumpToNode: (Float, Long?) -> Unit,
     onToggleComplete: (Long, Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -257,18 +259,22 @@ fun WaveTimelineView(
         val cardBodyHeightPx = with(density) { cardBodyHeightDp.toPx() }
         val totalCardBoxHeightPx = cardBodyHeightPx + beakHeightPx
 
-        // Strict vertical corridor: Peak cards fit strictly ABOVE minWaveYPx; Trough cards strictly BELOW maxWaveYPx!
+        // Strict vertical corridor + ergonomic deck cap so bottom cards NEVER sink too low on tall screens!
         val minWaveYPx = topRulerHeightPx + totalCardBoxHeightPx + dockNeckPx
         val maxWaveYPx = (viewportHeightPx - bottomMarginPx - totalCardBoxHeightPx - dockNeckPx)
             .coerceAtLeast(minWaveYPx + with(density) { 24.dp.toPx() })
-        val centerYPx = (minWaveYPx + maxWaveYPx) * 0.5f
-
         val availableHalfCorridor = ((maxWaveYPx - minWaveYPx) * 0.5f).coerceAtLeast(with(density) { 12.dp.toPx() })
-        val amplitudePx = (availableHalfCorridor * animatedZoom.coerceIn(0.86f, 1.0f)).coerceIn(
-            with(density) { 12.dp.toPx() },
-            with(density) { 78.dp.toPx() }
-        )
-        val maxSafeHorizonArchPx = (availableHalfCorridor * 0.66f).coerceAtLeast(with(density) { 12.dp.toPx() })
+
+        // Cap the deck half-span ergonomically (max 52dp portrait / 38dp landscape) instead of stretching to screen edges!
+        val maxDeckHalfPx = with(density) { (if (isCompactLandscape) 38.dp else 52.dp).toPx() }
+        val deckHalfSpanPx = availableHalfCorridor.coerceAtMost(maxDeckHalfPx)
+
+        // Slight optical upward lift when extra height exists -> bottom cards sit comfortably mid-screen, clear of Zoom HUD!
+        val extraSlackPx = ((availableHalfCorridor - deckHalfSpanPx) * 2f).coerceAtLeast(0f)
+        val centerYPx = (minWaveYPx + maxWaveYPx) * 0.5f - extraSlackPx * 0.16f
+
+        val amplitudePx = (deckHalfSpanPx * animatedZoom.coerceIn(0.86f, 1.0f)).coerceAtLeast(with(density) { 12.dp.toPx() })
+        val maxSafeHorizonArchPx = (deckHalfSpanPx * 0.68f).coerceAtLeast(with(density) { 12.dp.toPx() })
 
         fun evalWaveY(x: Float): Float = WaveLayoutEngine.morphedWaveY(
             x = x,
@@ -285,9 +291,9 @@ fun WaveTimelineView(
             val waveAnchoredTip = if (isPeak) nodeY - dockNeckPx else nodeY + dockNeckPx
             if (horizonArchFactor <= 0.001f) return waveAnchoredTip
             val deckAnchoredTip = if (isPeak) {
-                (centerYPx - availableHalfCorridor - dockNeckPx).coerceAtLeast(topRulerHeightPx + totalCardBoxHeightPx)
+                (centerYPx - deckHalfSpanPx - dockNeckPx).coerceAtLeast(topRulerHeightPx + totalCardBoxHeightPx)
             } else {
-                (centerYPx + availableHalfCorridor + dockNeckPx).coerceAtMost(viewportHeightPx - bottomMarginPx - totalCardBoxHeightPx)
+                (centerYPx + deckHalfSpanPx + dockNeckPx).coerceAtMost(viewportHeightPx - bottomMarginPx - totalCardBoxHeightPx)
             }
             return waveAnchoredTip + (deckAnchoredTip - waveAnchoredTip) * horizonArchFactor
         }
@@ -309,6 +315,15 @@ fun WaveTimelineView(
         LaunchedEffect(scrollToNowSignal, targetNowScrollPx) {
             scrollToNowSignal.collect {
                 scrollState.animateScrollTo(targetNowScrollPx)
+            }
+        }
+
+        LaunchedEffect(scrollToXSignal, viewportWidthPx, totalWidthPx, animatedZoom) {
+            scrollToXSignal.collect { targetXDp ->
+                val targetPx = (mapNodeX(targetXDp) - viewportWidthPx * 0.45f)
+                    .coerceIn(0f, (totalWidthPx - viewportWidthPx).coerceAtLeast(0f))
+                    .roundToInt()
+                scrollState.animateScrollTo(targetPx)
             }
         }
 
@@ -534,19 +549,36 @@ fun WaveTimelineView(
                         drawCircle(color = accent.copy(alpha = alpha), radius = 2.dp.toPx(), center = Offset(nx, beakTipY))
                     }
 
-                    // Same-event Start -> Deadline glowing span arcs & Star Bridges
+                    // Same-event Start -> Deadline glowing span arcs, Star Bridges, & Long-Span Portal Tails
                     layout.spanArcs.forEach { arc ->
-                        drawSculptedSpanArc(
-                            arc = arc,
-                            sx = mapNodeX(arc.startXDp),
-                            ex = mapNodeX(arc.endXDp),
-                            isFocused = focusedTaskId == arc.taskId,
-                            horizonArchFactor = horizonArchFactor,
-                            maxArchPx = maxSafeHorizonArchPx,
-                            flowPhase = flowPhase,
-                            waveColors = waveColors,
-                            baseWaveY = ::evalWaveY
-                        )
+                        val sx = mapNodeX(arc.startXDp)
+                        val ex = mapNodeX(arc.endXDp)
+                        val isFocused = focusedTaskId == arc.taskId
+                        if (arc.isLongSpan) {
+                            drawLongSpanPortalArc(
+                                arc = arc,
+                                sx = sx,
+                                ex = ex,
+                                isFocused = isFocused,
+                                horizonArchFactor = horizonArchFactor,
+                                maxArchPx = maxSafeHorizonArchPx,
+                                flowPhase = flowPhase,
+                                waveColors = waveColors,
+                                baseWaveY = ::evalWaveY
+                            )
+                        } else {
+                            drawSculptedSpanArc(
+                                arc = arc,
+                                sx = sx,
+                                ex = ex,
+                                isFocused = isFocused,
+                                horizonArchFactor = horizonArchFactor,
+                                maxArchPx = maxSafeHorizonArchPx,
+                                flowPhase = flowPhase,
+                                waveColors = waveColors,
+                                baseWaveY = ::evalWaveY
+                            )
+                        }
                     }
 
                     // NOW Beacon laser hairline + breathing double radar ring
@@ -597,7 +629,7 @@ fun WaveTimelineView(
                     }
                 }
 
-                // 2. Smart 2D Node-Dodging Floating Duration Pills
+                // 2. Smart 2D Node-Dodging Duration Pills (Short Spans) + Clickable Teleport Portals (Long Spans!)
                 val allNodePointsPx = layout.nodes.map { node ->
                     val nx = mapNodeX(node.xDp)
                     nx to evalWaveY(nx)
@@ -609,6 +641,98 @@ fun WaveTimelineView(
                     val sx = mapNodeX(arc.startXDp)
                     val ex = mapNodeX(arc.endXDp)
                     if (ex - sx < with(density) { 82.dp.toPx() }) return@forEach
+
+                    val catColor = Color(arc.categoryColorHex)
+                    val durationText = UrgencyCalculator.formatSpanDuration(startMillis, deadlineMillis)
+
+                    if (arc.isLongSpan) {
+                        val tailLenPx = with(density) { 64.dp.toPx() }.coerceAtMost((ex - sx) * 0.28f)
+                        val startPortalX = sx + tailLenPx * 0.72f
+                        val endPortalX = ex - tailLenPx * 0.72f
+                        val startPortalY = evalWaveY(startPortalX) - with(density) { 18.dp.toPx() }
+                        val endPortalY = evalWaveY(endPortalX) - with(density) { 18.dp.toPx() }
+
+                        // Outgoing teleport chip near Start node -> tap to jump straight across weeks to Deadline!
+                        Surface(
+                            onClick = { onJumpToNode(arc.endXDp, arc.taskId) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = waveColors.cardSurface.copy(alpha = if (arc.isDimmed) 0.35f else 0.96f),
+                            border = BorderStroke(1.dp, catColor.copy(alpha = if (arc.isDimmed) 0.2f else 0.75f)),
+                            shadowElevation = 2.dp,
+                            modifier = Modifier
+                                .alpha(if (arc.isDimmed) 0.30f else 1f)
+                                .offset {
+                                    IntOffset(
+                                        x = (startPortalX - with(density) { 26.dp.toPx() }).roundToInt(),
+                                        y = (startPortalY - with(density) { 9.dp.toPx() }).roundToInt()
+                                    )
+                                }
+                        ) {
+                            Text(
+                                text = "跨$durationText →",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = catColor,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                            )
+                        }
+
+                        // Incoming teleport chip near Deadline node -> tap to jump straight back to Start!
+                        Surface(
+                            onClick = { onJumpToNode(arc.startXDp, arc.taskId) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = waveColors.cardSurface.copy(alpha = if (arc.isDimmed) 0.35f else 0.96f),
+                            border = BorderStroke(1.dp, catColor.copy(alpha = if (arc.isDimmed) 0.2f else 0.75f)),
+                            shadowElevation = 2.dp,
+                            modifier = Modifier
+                                .alpha(if (arc.isDimmed) 0.30f else 1f)
+                                .offset {
+                                    IntOffset(
+                                        x = (endPortalX - with(density) { 26.dp.toPx() }).roundToInt(),
+                                        y = (endPortalY - with(density) { 9.dp.toPx() }).roundToInt()
+                                    )
+                                }
+                        ) {
+                            Text(
+                                text = "← 跳起点",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = catColor,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                            )
+                        }
+
+                        // When focused, place repeating checkpoint pills along the full constellation thread
+                        if (focusedTaskId == arc.taskId) {
+                            val stepPx = with(density) { 320.dp.toPx() }
+                            var cx = sx + stepPx
+                            while (cx < ex - with(density) { 140.dp.toPx() }) {
+                                val cy = evalWaveY(cx) - maxSafeHorizonArchPx * 0.72f
+                                Surface(
+                                    onClick = { onNodeClick(arc.taskId) },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = catColor.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, catColor.copy(alpha = 0.7f)),
+                                    modifier = Modifier.offset {
+                                        IntOffset(
+                                            x = (cx - with(density) { 46.dp.toPx() }).roundToInt(),
+                                            y = (cy - with(density) { 10.dp.toPx() }).roundToInt()
+                                        )
+                                    }
+                                ) {
+                                    Text(
+                                        text = "${arc.taskWithDetails.task.title.take(7)} · ${(arc.progressFraction * 100).toInt()}%",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        color = catColor,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.5.dp)
+                                    )
+                                }
+                                cx += stepPx
+                            }
+                        }
+                        return@forEach
+                    }
 
                     val laneStepPx = with(density) { 8.dp.toPx() }
                     val candidateTs = listOf(0.50f, 0.30f, 0.70f, 0.38f, 0.62f)
@@ -642,9 +766,6 @@ fun WaveTimelineView(
                     )
                     val closestDist = allNodePointsPx.minOfOrNull { (nx, ny) -> hypot(nx - badgeX, ny - badgeY) } ?: 999f
                     if (closestDist < with(density) { 22.dp.toPx() }) return@forEach
-
-                    val catColor = Color(arc.categoryColorHex)
-                    val durationText = UrgencyCalculator.formatSpanDuration(startMillis, deadlineMillis)
 
                     Surface(
                         onClick = { onNodeFocusToggle(arc.taskId) },
@@ -859,6 +980,88 @@ private fun buildMorphedWavePath(
         path.lineTo(x, evalY(x))
     }
     return path
+}
+
+private fun DrawScope.drawLongSpanPortalArc(
+    arc: WaveSpanArcLayout,
+    sx: Float,
+    ex: Float,
+    isFocused: Boolean,
+    horizonArchFactor: Float,
+    maxArchPx: Float,
+    flowPhase: Float,
+    waveColors: WaveLineExtraColors,
+    baseWaveY: (Float) -> Float
+) {
+    if (ex - sx < 20f) return
+    val categoryColor = Color(arc.categoryColorHex)
+    val baseAlpha = when {
+        arc.isDimmed -> 0.14f
+        arc.isCompleted -> 0.36f
+        else -> 0.95f
+    }
+    val tailLen = 70.dp.toPx().coerceAtMost((ex - sx) * 0.30f)
+    val lift = (maxArchPx * 0.58f).coerceAtLeast(14.dp.toPx())
+
+    // Outgoing Launch Comet Tail from Start node fading into space
+    val launchPath = Path().apply {
+        val sy = baseWaveY(sx)
+        val endY = baseWaveY(sx + tailLen) - lift * 0.65f
+        moveTo(sx, sy)
+        quadraticTo(sx + tailLen * 0.45f, sy - lift, sx + tailLen, endY)
+    }
+    drawPath(
+        path = launchPath,
+        brush = Brush.horizontalGradient(
+            colors = listOf(waveColors.startNodeColor.copy(alpha = baseAlpha), categoryColor.copy(alpha = 0.65f * baseAlpha), Color.Transparent),
+            startX = sx,
+            endX = sx + tailLen
+        ),
+        style = Stroke(width = 4.6.dp.toPx(), cap = StrokeCap.Round)
+    )
+
+    // Incoming Landing Comet Tail emerging into Deadline node
+    val landPath = Path().apply {
+        val ey = baseWaveY(ex)
+        val startY = baseWaveY(ex - tailLen) - lift * 0.65f
+        moveTo(ex - tailLen, startY)
+        quadraticTo(ex - tailLen * 0.45f, ey - lift, ex, ey)
+    }
+    drawPath(
+        path = landPath,
+        brush = Brush.horizontalGradient(
+            colors = listOf(Color.Transparent, categoryColor.copy(alpha = 0.65f * baseAlpha), waveColors.deadlineNodeColor.copy(alpha = baseAlpha)),
+            startX = ex - tailLen,
+            endX = ex
+        ),
+        style = Stroke(width = 4.6.dp.toPx(), cap = StrokeCap.Round)
+    )
+
+    // When FOCUSED, illuminate the full constellation thread connecting Start -> Deadline across all weeks!
+    if (isFocused) {
+        val bridgePath = buildMorphedWavePath(sx, ex) { x ->
+            val t = ((x - sx) / (ex - sx)).coerceIn(0f, 1f)
+            baseWaveY(x) - sin(PI * t).toFloat() * (maxArchPx * (0.65f + 0.25f * horizonArchFactor))
+        }
+        drawPath(
+            path = bridgePath,
+            color = categoryColor.copy(alpha = 0.26f),
+            style = Stroke(width = 12.dp.toPx(), cap = StrokeCap.Round)
+        )
+        drawPath(
+            path = bridgePath,
+            brush = Brush.horizontalGradient(
+                colors = listOf(waveColors.startNodeColor, categoryColor, waveColors.deadlineNodeColor),
+                startX = sx,
+                endX = ex
+            ),
+            style = Stroke(
+                width = 3.2.dp.toPx(),
+                cap = StrokeCap.Round,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), -flowPhase * 40f)
+            )
+        )
+    }
 }
 
 private fun DrawScope.drawSculptedSpanArc(

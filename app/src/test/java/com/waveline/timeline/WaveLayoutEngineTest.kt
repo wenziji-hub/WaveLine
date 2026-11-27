@@ -164,4 +164,44 @@ class WaveLayoutEngineTest {
             }
         }
     }
+
+    @Test
+    fun longSpanTasks_areClassifiedAsLongSpanWithoutCrowdingShortLanes() {
+        val longProject = TaskWithDetails(
+            task = TimelineTaskEntity(
+                id = 100L,
+                title = "两周长期项目",
+                startTimeMillis = baseNow - 1 * hour,
+                deadlineMillis = baseNow + 14 * 24 * hour
+            ),
+            category = workCat
+        )
+        val shortDaily = TaskWithDetails(
+            task = TimelineTaskEntity(
+                id = 101L,
+                title = "短时段任务",
+                startTimeMillis = baseNow + 2 * hour,
+                deadlineMillis = baseNow + 5 * hour
+            ),
+            category = studyCat
+        )
+
+        val layout = WaveLayoutEngine.buildLayout(
+            tasks = listOf(longProject, shortDaily),
+            nowMillis = baseNow,
+            layoutMode = TimelineLayoutMode.PEAK_TROUGH,
+            timeScale = TimeScale.DAY,
+            selectedCategoryId = null,
+            isolateCategory = false,
+            showCompleted = true
+        )
+
+        val longArc = layout.spanArcs.first { it.taskId == 100L }
+        val shortArc = layout.spanArcs.first { it.taskId == 101L }
+
+        assertTrue(longArc.isLongSpan)
+        assertFalse(shortArc.isLongSpan)
+        // Short daily task keeps prime lane 0 even though longProject overlaps it!
+        assertEquals(0, shortArc.laneIndex)
+    }
 }

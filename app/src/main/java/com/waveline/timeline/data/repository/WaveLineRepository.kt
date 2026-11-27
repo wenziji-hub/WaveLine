@@ -135,7 +135,24 @@ class WaveLineRepository(
             subtasks = emptyList()
         )
 
-        // 6. Start ONLY (Completed historical node before now)
+        // 6. Long-span multi-week project (demonstrates Long-Horizon tracking strip + Portal Bridges!)
+        saveTask(
+            taskId = null,
+            title = "季度个人作品集重塑",
+            notes = "跨度超过一周的长期目标：自动归入顶部「长周期追踪条」与星门传送弧，不挤占日常星桥空间。",
+            categoryId = createId,
+            startTimeMillis = now - 2 * 24 * hour,
+            deadlineMillis = now + 10 * 24 * hour,
+            startReminderMinutes = null,
+            deadlineReminderMinutes = 1440,
+            subtasks = listOf(
+                "梳理核心项目案例结构" to true,
+                "录制交互演示视频" to false,
+                "上线个人展示站点" to false
+            )
+        )
+
+        // 7. Start ONLY (Completed historical node before now)
         val pastId = saveTask(
             taskId = null,
             title = "晨间灵感速记与日程规划",

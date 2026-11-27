@@ -98,6 +98,9 @@ class WaveLineViewModel(
     private val _scrollToNowSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
     val scrollToNowSignal: SharedFlow<Unit> = _scrollToNowSignal.asSharedFlow()
 
+    private val _scrollToXSignal = MutableSharedFlow<Float>(extraBufferCapacity = 4)
+    val scrollToXSignal: SharedFlow<Float> = _scrollToXSignal.asSharedFlow()
+
     private val nowTickerFlow = flow {
         while (true) {
             emit(System.currentTimeMillis())
@@ -242,6 +245,13 @@ class WaveLineViewModel(
 
     fun requestScrollToNow() {
         _scrollToNowSignal.tryEmit(Unit)
+    }
+
+    fun requestJumpToNode(xDp: Float, focusTaskId: Long? = null) {
+        if (focusTaskId != null) {
+            _focusedTaskId.value = focusTaskId
+        }
+        _scrollToXSignal.tryEmit(xDp)
     }
 
     fun saveTask(

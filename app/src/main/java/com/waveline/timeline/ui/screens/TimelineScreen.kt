@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,14 +61,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.waveline.timeline.domain.layout.WaveLayoutEngine
 import com.waveline.timeline.domain.model.TimeScale
 import com.waveline.timeline.domain.model.TimelineLayoutMode
+import com.waveline.timeline.domain.model.TimelineNodeType
 import com.waveline.timeline.domain.model.TimelineOrientationMode
+import com.waveline.timeline.domain.model.UrgencyCalculator
 import com.waveline.timeline.domain.model.WaveCurveStyle
+import com.waveline.timeline.domain.model.WaveSpanArcLayout
 import com.waveline.timeline.ui.components.VerticalWaveTimelineView
 import com.waveline.timeline.ui.components.WaveTimelineView
 import com.waveline.timeline.ui.state.TimelineUiState
@@ -83,6 +89,7 @@ fun TimelineScreen(
     uiState: TimelineUiState,
     isDeviceLandscape: Boolean,
     scrollToNowSignal: SharedFlow<Unit>,
+    scrollToXSignal: SharedFlow<Float>,
     onSelectCategory: (Long?) -> Unit,
     onToggleIsolateCategory: (Boolean) -> Unit,
     onSelectCurveStyle: (WaveCurveStyle) -> Unit,
@@ -91,6 +98,7 @@ fun TimelineScreen(
     onSelectTimeScale: (TimeScale) -> Unit,
     onToggleShowCompleted: (Boolean) -> Unit,
     onScrollToNow: () -> Unit,
+    onJumpToNode: (Float, Long?) -> Unit,
     onOpenTaskDetail: (Long) -> Unit,
     onToggleFocusTask: (Long) -> Unit,
     onClearFocusTask: () -> Unit,
@@ -515,6 +523,21 @@ fun TimelineScreen(
             }
         }
 
+        // Dedicated Slim Long-Horizon Strip for multi-day/week tasks (never clogs daily Star Bridges!)
+        val activeLongSpans = remember(uiState.layout.spanArcs) {
+            uiState.layout.spanArcs.filter { it.isLongSpan && !it.isCompleted }
+        }
+        AnimatedVisibility(visible = activeLongSpans.isNotEmpty() && !isDeviceLandscape) {
+            LongSpanHorizonStrip(
+                longSpans = activeLongSpans,
+                nowMillis = uiState.nowMillis,
+                focusedTaskId = uiState.focusedTaskId,
+                onJumpStart = { arc -> onJumpToNode(arc.startXDp, arc.taskId) },
+                onJumpEnd = { arc -> onJumpToNode(arc.endXDp, arc.taskId) },
+                onOpenDetail = onOpenTaskDetail
+            )
+        }
+
         // Focused task indicator banner
         AnimatedVisibility(visible = uiState.focusedTaskId != null) {
             val focusedTitle = uiState.allTimelineTasks
@@ -619,8 +642,10 @@ fun TimelineScreen(
                         nowMillis = uiState.nowMillis,
                         focusedTaskId = uiState.focusedTaskId,
                         scrollToNowSignal = scrollToNowSignal,
+                        scrollToXSignal = scrollToXSignal,
                         onNodeClick = onOpenTaskDetail,
                         onNodeFocusToggle = onToggleFocusTask,
+                        onJumpToNode = onJumpToNode,
                         onToggleComplete = onToggleTaskComplete,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -631,8 +656,10 @@ fun TimelineScreen(
                         nowMillis = uiState.nowMillis,
                         focusedTaskId = uiState.focusedTaskId,
                         scrollToNowSignal = scrollToNowSignal,
+                        scrollToXSignal = scrollToXSignal,
                         onNodeClick = onOpenTaskDetail,
                         onNodeFocusToggle = onToggleFocusTask,
+                        onJumpToNode = onJumpToNode,
                         onToggleComplete = onToggleTaskComplete,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -879,6 +906,127 @@ private fun EditorialCategoryTab(
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 color = textColor
             )
+        }
+    }
+}
+
+@Composable
+private fun LongSpanHorizonStrip(
+    longSpans: List<WaveSpanArcLayout>,
+    nowMillis: Long,
+    focusedTaskId: Long?,
+    onJumpStart: (WaveSpanArcLayout) -> Unit,
+    onJumpEnd: (WaveSpanArcLayout) -> Unit,
+    onOpenDetail: (Long) -> Unit
+) {
+    val waveColors = LocalWaveLineColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "长周期",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        longSpans.forEach { arc ->
+            val catColor = Color(arc.categoryColorHex)
+            val isFocused = focusedTaskId == arc.taskId
+            val deadlineMillis = arc.taskWithDetails.task.deadlineMillis ?: nowMillis
+            val remainingLabel = UrgencyCalculator.formatCountdown(
+                targetMillis = deadlineMillis,
+                nowMillis = nowMillis,
+                nodeType = TimelineNodeType.DEADLINE,
+                isCompleted = arc.isCompleted
+            )
+
+            Surface(
+                onClick = { onOpenDetail(arc.taskId) },
+                shape = RoundedCornerShape(12.dp),
+                color = if (isFocused) catColor.copy(alpha = 0.16f) else waveColors.cardSurface.copy(alpha = 0.90f),
+                border = BorderStroke(
+                    width = if (isFocused) 1.4.dp else 1.dp,
+                    color = if (isFocused) catColor else catColor.copy(alpha = 0.35f)
+                )
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(catColor)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = arc.taskWithDetails.task.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.width(88.dp)
+                            )
+                            Text(
+                                text = remainingLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.sp,
+                                    fontFamily = FontFamily.Monospace
+                                ),
+                                color = catColor
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { arc.progressFraction },
+                            color = catColor,
+                            trackColor = catColor.copy(alpha = 0.18f),
+                            modifier = Modifier
+                                .width(134.dp)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                        )
+                    }
+
+                    Surface(
+                        onClick = { onJumpStart(arc) },
+                        shape = RoundedCornerShape(6.dp),
+                        color = waveColors.startNodeColor.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "起点",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = waveColors.startNodeColor,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
+                        onClick = { onJumpEnd(arc) },
+                        shape = RoundedCornerShape(6.dp),
+                        color = waveColors.deadlineNodeColor.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "截止",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = waveColors.deadlineNodeColor,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }

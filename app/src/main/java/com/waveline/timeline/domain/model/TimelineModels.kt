@@ -44,7 +44,9 @@ data class WaveSpanArcLayout(
     val isInProgress: Boolean,
     val progressFraction: Float,
     val isDimmed: Boolean,
-    val isCompleted: Boolean
+    val isCompleted: Boolean,
+    val isLongSpan: Boolean = false,
+    val slotDistance: Int = 1
 )
 
 data class DayMarkerLayout(
