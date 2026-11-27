@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.AlertDialog
@@ -49,10 +50,13 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import com.waveline.timeline.data.local.entity.CategoryEntity
 import com.waveline.timeline.data.local.entity.TaskTimeMode
 import com.waveline.timeline.data.local.entity.TaskWithDetails
+import com.waveline.timeline.domain.model.TaskEditorDraft
 import com.waveline.timeline.domain.model.UrgencyCalculator
 import com.waveline.timeline.ui.theme.LocalWaveLineColors
 import java.time.Instant
@@ -79,9 +84,12 @@ private enum class EditingTimeTarget { START, DEADLINE }
 @Composable
 fun TaskEditorSheet(
     editingTask: TaskWithDetails?,
+    initialDraft: TaskEditorDraft? = null,
     categories: List<CategoryEntity>,
     defaultStartReminderMinutes: Int?,
     defaultDeadlineReminderMinutes: Int?,
+    onDraftChanged: (TaskEditorDraft) -> Unit = {},
+    onClearDraft: () -> Unit = {},
     onDismiss: () -> Unit,
     onRequestCreateCategory: () -> Unit,
     onSave: (
@@ -99,54 +107,120 @@ fun TaskEditorSheet(
     val waveColors = LocalWaveLineColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val zoneId = ZoneId.systemDefault()
-    val nowRoundedMillis = remember {
+    val editorKey = editingTask?.task?.id ?: -1L
+
+    fun computeRoundedNowMillis(): Long {
         val dt = LocalDateTime.now(zoneId).withSecond(0).withNano(0)
         val roundedMin = ((dt.minute / 15) + 1) * 15
-        dt.withMinute(0).plusMinutes(roundedMin.toLong()).atZone(zoneId).toInstant().toEpochMilli()
+        return dt.withMinute(0).plusMinutes(roundedMin.toLong()).atZone(zoneId).toInstant().toEpochMilli()
     }
 
-    var title by remember(editingTask?.task?.id) { mutableStateOf(editingTask?.task?.title.orEmpty()) }
-    var notes by remember(editingTask?.task?.id) { mutableStateOf(editingTask?.task?.notes.orEmpty()) }
-    var selectedCategoryId by remember(editingTask?.task?.id, categories) {
-        mutableStateOf(editingTask?.task?.categoryId ?: categories.firstOrNull()?.id)
-    }
-
-    var timeMode by remember(editingTask?.task?.id) {
-        mutableStateOf(editingTask?.timeMode ?: TaskTimeMode.SPAN_BOTH)
-    }
-
-    var startTimeMillis by remember(editingTask?.task?.id) {
-        mutableStateOf(editingTask?.task?.startTimeMillis ?: nowRoundedMillis)
-    }
-    var deadlineMillis by remember(editingTask?.task?.id) {
-        mutableStateOf(
-            editingTask?.task?.deadlineMillis
-                ?: ((editingTask?.task?.startTimeMillis ?: nowRoundedMillis) + 2 * 3_600_000L)
+    fun buildBaselineDraft(baseNowMillis: Long): TaskEditorDraft {
+        val defaultStart = editingTask?.task?.startTimeMillis ?: baseNowMillis
+        val defaultDeadline = editingTask?.task?.deadlineMillis ?: (defaultStart + 2 * 3_600_000L)
+        return TaskEditorDraft(
+            editingTaskId = editingTask?.task?.id,
+            title = editingTask?.task?.title.orEmpty(),
+            notes = editingTask?.task?.notes.orEmpty(),
+            categoryId = editingTask?.task?.categoryId ?: categories.firstOrNull()?.id,
+            timeMode = editingTask?.timeMode ?: TaskTimeMode.SPAN_BOTH,
+            startTimeMillis = defaultStart,
+            deadlineMillis = defaultDeadline,
+            startReminderMinutes = if (editingTask != null) editingTask.task.startReminderMinutesBefore else defaultStartReminderMinutes,
+            deadlineReminderMinutes = if (editingTask != null) editingTask.task.deadlineReminderMinutesBefore else defaultDeadlineReminderMinutes,
+            subtasks = editingTask?.sortedSubtasks?.map { it.title to it.isDone } ?: emptyList(),
+            newSubtaskInput = ""
         )
     }
 
-    var startReminder by remember(editingTask?.task?.id) {
-        mutableStateOf(
-            if (editingTask != null) editingTask.task.startReminderMinutesBefore
-            else defaultStartReminderMinutes
-        )
-    }
-    var deadlineReminder by remember(editingTask?.task?.id) {
-        mutableStateOf(
-            if (editingTask != null) editingTask.task.deadlineReminderMinutesBefore
-            else defaultDeadlineReminderMinutes
-        )
-    }
-
-    val subtasks = remember(editingTask?.task?.id) {
-        mutableStateListOf<Pair<String, Boolean>>().apply {
-            editingTask?.sortedSubtasks?.forEach { add(it.title to it.isDone) }
+    // Snapshot initial draft ONCE on sheet open so live caching never resets active typing/selections
+    val restoredAtOpen = remember(editorKey) { initialDraft }
+    var baselineDraft by remember(editorKey) { mutableStateOf(buildBaselineDraft(computeRoundedNowMillis())) }
+    val seedDraft = remember(editorKey) {
+        if (restoredAtOpen != null) {
+            val validCatId = restoredAtOpen.categoryId?.takeIf { id -> categories.any { it.id == id } }
+                ?: if (restoredAtOpen.categoryId == null) null else categories.firstOrNull()?.id
+            restoredAtOpen.copy(categoryId = validCatId)
+        } else {
+            baselineDraft
         }
     }
-    var newSubtaskInput by remember { mutableStateOf("") }
+
+    var title by remember(editorKey) { mutableStateOf(seedDraft.title) }
+    var notes by remember(editorKey) { mutableStateOf(seedDraft.notes) }
+    var selectedCategoryId by remember(editorKey) { mutableStateOf(seedDraft.categoryId) }
+    var timeMode by remember(editorKey) { mutableStateOf(seedDraft.timeMode) }
+    var startTimeMillis by remember(editorKey) { mutableStateOf(seedDraft.startTimeMillis) }
+    var deadlineMillis by remember(editorKey) { mutableStateOf(seedDraft.deadlineMillis) }
+    var startReminder by remember(editorKey) { mutableStateOf(seedDraft.startReminderMinutes) }
+    var deadlineReminder by remember(editorKey) { mutableStateOf(seedDraft.deadlineReminderMinutes) }
+    val subtasks = remember(editorKey) {
+        mutableStateListOf<Pair<String, Boolean>>().apply { addAll(seedDraft.subtasks) }
+    }
+    var newSubtaskInput by remember(editorKey) { mutableStateOf(seedDraft.newSubtaskInput) }
+
+    var hasCachedDraft by remember(editorKey) { mutableStateOf(restoredAtOpen != null) }
+    var wasRestoredFromCache by remember(editorKey) { mutableStateOf(restoredAtOpen != null) }
+    var suppressDraftOnExit by remember(editorKey) { mutableStateOf(false) }
 
     var activeDateTarget by remember { mutableStateOf<EditingTimeTarget?>(null) }
     var activeTimeTarget by remember { mutableStateOf<EditingTimeTarget?>(null) }
+
+    val currentSubtasksSnapshot = subtasks.toList()
+    val currentDraft = TaskEditorDraft(
+        editingTaskId = editingTask?.task?.id,
+        title = title,
+        notes = notes,
+        categoryId = selectedCategoryId,
+        timeMode = timeMode,
+        startTimeMillis = startTimeMillis,
+        deadlineMillis = deadlineMillis,
+        startReminderMinutes = startReminder,
+        deadlineReminderMinutes = deadlineReminder,
+        subtasks = currentSubtasksSnapshot,
+        newSubtaskInput = newSubtaskInput
+    )
+    val isModifiedFromBaseline = !currentDraft.hasSameFormContent(baselineDraft)
+    val showDraftBar = hasCachedDraft || isModifiedFromBaseline
+
+    // Live auto-cache on EVERY form edit so accidental swipe-down, back press, or process kill never loses input!
+    val latestCurrentDraft by rememberUpdatedState(currentDraft)
+    val latestShouldPersist by rememberUpdatedState(!suppressDraftOnExit && (hasCachedDraft || isModifiedFromBaseline))
+    val latestOnDraftChanged by rememberUpdatedState(onDraftChanged)
+
+    LaunchedEffect(currentDraft) {
+        if (!suppressDraftOnExit && (hasCachedDraft || isModifiedFromBaseline)) {
+            hasCachedDraft = true
+            latestOnDraftChanged(currentDraft.copy(updatedAtMillis = System.currentTimeMillis()))
+        }
+    }
+
+    DisposableEffect(editorKey) {
+        onDispose {
+            if (latestShouldPersist) {
+                latestOnDraftChanged(latestCurrentDraft.copy(updatedAtMillis = System.currentTimeMillis()))
+            }
+        }
+    }
+
+    fun resetToFreshBaseline() {
+        val fresh = buildBaselineDraft(computeRoundedNowMillis())
+        baselineDraft = fresh
+        title = fresh.title
+        notes = fresh.notes
+        selectedCategoryId = fresh.categoryId
+        timeMode = fresh.timeMode
+        startTimeMillis = fresh.startTimeMillis
+        deadlineMillis = fresh.deadlineMillis
+        startReminder = fresh.startReminderMinutes
+        deadlineReminder = fresh.deadlineReminderMinutes
+        subtasks.clear()
+        subtasks.addAll(fresh.subtasks)
+        newSubtaskInput = ""
+        hasCachedDraft = false
+        wasRestoredFromCache = false
+        onClearDraft()
+    }
 
     val effectiveStart = if (timeMode != TaskTimeMode.DEADLINE_ONLY) startTimeMillis else null
     val effectiveDeadline = if (timeMode != TaskTimeMode.START_ONLY) deadlineMillis else null
@@ -180,6 +254,53 @@ fun TaskEditorSheet(
                 )
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Rounded.Close, contentDescription = "关闭")
+                }
+            }
+
+            // Sleek Auto-Cache Draft Indicator + 1-Tap Reset Bar
+            if (showDraftBar) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.History,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = when {
+                                    editingTask == null && wasRestoredFromCache -> "已恢复上次未完成设置"
+                                    editingTask == null -> "已自动缓存设置，误滑退出不丢失"
+                                    wasRestoredFromCache -> "已恢复上次未保存修改"
+                                    else -> "修改已自动缓存，误滑退出不丢失"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        TextButton(onClick = { resetToFreshBaseline() }) {
+                            Text(
+                                text = if (editingTask == null) "清空重填" else "还原原值",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
 
@@ -463,6 +584,7 @@ fun TaskEditorSheet(
                 }
                 Button(
                     onClick = {
+                        suppressDraftOnExit = true
                         onSave(
                             editingTask?.task?.id,
                             title,

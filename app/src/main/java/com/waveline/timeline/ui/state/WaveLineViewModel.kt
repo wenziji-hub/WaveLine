@@ -11,6 +11,7 @@ import com.waveline.timeline.data.repository.WaveLineRepository
 import com.waveline.timeline.di.AppContainer
 import com.waveline.timeline.domain.layout.WaveLayoutEngine
 import com.waveline.timeline.domain.model.AppThemePalette
+import com.waveline.timeline.domain.model.TaskEditorDraft
 import com.waveline.timeline.domain.model.TaskUrgency
 import com.waveline.timeline.domain.model.ThemeMode
 import com.waveline.timeline.domain.model.TimeScale
@@ -87,6 +88,12 @@ class WaveLineViewModel(
 
     private val _detailTaskId = MutableStateFlow<Long?>(null)
     val detailTaskId: StateFlow<Long?> = _detailTaskId.asStateFlow()
+
+    private val _newTaskDraft = MutableStateFlow<TaskEditorDraft?>(null)
+    val newTaskDraft: StateFlow<TaskEditorDraft?> = _newTaskDraft.asStateFlow()
+
+    private val _editTaskDraft = MutableStateFlow<TaskEditorDraft?>(null)
+    val editTaskDraft: StateFlow<TaskEditorDraft?> = _editTaskDraft.asStateFlow()
 
     private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
@@ -191,6 +198,16 @@ class WaveLineViewModel(
             repository.ensureSeedDataIfFirstLaunch()
         }
         viewModelScope.launch {
+            val savedNew = preferencesRepository.newTaskDraftFlow.first()
+            if (_newTaskDraft.value == null && savedNew != null) {
+                _newTaskDraft.value = savedNew
+            }
+            val savedEdit = preferencesRepository.editTaskDraftFlow.first()
+            if (_editTaskDraft.value == null && savedEdit != null) {
+                _editTaskDraft.value = savedEdit
+            }
+        }
+        viewModelScope.launch {
             delay(350L)
             checkForUpdates(manual = false)
         }
@@ -258,6 +275,26 @@ class WaveLineViewModel(
         _scrollToXSignal.tryEmit(xDp)
     }
 
+    fun cacheTaskDraft(draft: TaskEditorDraft) {
+        if (draft.editingTaskId == null) {
+            _newTaskDraft.value = draft
+            viewModelScope.launch { preferencesRepository.saveNewTaskDraft(draft) }
+        } else {
+            _editTaskDraft.value = draft
+            viewModelScope.launch { preferencesRepository.saveEditTaskDraft(draft) }
+        }
+    }
+
+    fun clearTaskDraft(editingTaskId: Long?) {
+        if (editingTaskId == null) {
+            _newTaskDraft.value = null
+            viewModelScope.launch { preferencesRepository.saveNewTaskDraft(null) }
+        } else if (_editTaskDraft.value?.editingTaskId == editingTaskId) {
+            _editTaskDraft.value = null
+            viewModelScope.launch { preferencesRepository.saveEditTaskDraft(null) }
+        }
+    }
+
     fun saveTask(
         taskId: Long?,
         title: String,
@@ -284,6 +321,7 @@ class WaveLineViewModel(
                     subtasks = subtasks
                 )
             }.onSuccess {
+                clearTaskDraft(taskId)
                 _snackbarMessages.tryEmit(if (taskId == null) "已添加到波浪时间线" else "已更新节点信息")
                 onSuccess()
             }.onFailure { error ->
@@ -318,6 +356,7 @@ class WaveLineViewModel(
     fun deleteTask(taskId: Long) {
         viewModelScope.launch {
             repository.deleteTask(taskId)
+            clearTaskDraft(taskId)
             if (_detailTaskId.value == taskId) _detailTaskId.value = null
             if (_focusedTaskId.value == taskId) _focusedTaskId.value = null
             _snackbarMessages.tryEmit("已永久删除该事项")

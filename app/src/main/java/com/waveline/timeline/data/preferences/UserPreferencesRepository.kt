@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.waveline.timeline.domain.model.AppThemePalette
+import com.waveline.timeline.domain.model.TaskEditorDraft
 import com.waveline.timeline.domain.model.ThemeMode
 import com.waveline.timeline.domain.model.TimeScale
 import com.waveline.timeline.domain.model.TimelineLayoutMode
@@ -43,6 +44,8 @@ class UserPreferencesRepository(context: Context) {
         val IGNORED_UPDATE_TAG = stringPreferencesKey("ignored_update_tag")
         val SEEDED_ONCE = booleanPreferencesKey("seeded_once")
         val DEFAULT_CURVE_MIGRATED_V52 = booleanPreferencesKey("default_curve_migrated_v52")
+        val NEW_TASK_DRAFT_V1 = stringPreferencesKey("task_editor_new_draft_v1")
+        val EDIT_TASK_DRAFT_V1 = stringPreferencesKey("task_editor_edit_draft_v1")
     }
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -144,6 +147,28 @@ class UserPreferencesRepository(context: Context) {
 
     suspend fun setUpdateMirrorPrefix(prefix: String) {
         dataStore.edit { it[Keys.UPDATE_MIRROR_PREFIX] = prefix.trim() }
+    }
+
+    val newTaskDraftFlow: Flow<TaskEditorDraft?> = dataStore.data.map { prefs ->
+        TaskEditorDraft.decode(prefs[Keys.NEW_TASK_DRAFT_V1])
+    }
+
+    val editTaskDraftFlow: Flow<TaskEditorDraft?> = dataStore.data.map { prefs ->
+        TaskEditorDraft.decode(prefs[Keys.EDIT_TASK_DRAFT_V1])
+    }
+
+    suspend fun saveNewTaskDraft(draft: TaskEditorDraft?) {
+        dataStore.edit { prefs ->
+            if (draft == null) prefs.remove(Keys.NEW_TASK_DRAFT_V1)
+            else prefs[Keys.NEW_TASK_DRAFT_V1] = draft.encode()
+        }
+    }
+
+    suspend fun saveEditTaskDraft(draft: TaskEditorDraft?) {
+        dataStore.edit { prefs ->
+            if (draft == null) prefs.remove(Keys.EDIT_TASK_DRAFT_V1)
+            else prefs[Keys.EDIT_TASK_DRAFT_V1] = draft.encode()
+        }
     }
 
     suspend fun setIgnoredUpdateTag(tag: String) {

@@ -107,8 +107,11 @@ fun WaveLineApp(
     val archivedTasks by viewModel.archivedTasks.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val detailTaskId by viewModel.detailTaskId.collectAsStateWithLifecycle()
+    val newTaskDraft by viewModel.newTaskDraft.collectAsStateWithLifecycle()
+    val editTaskDraft by viewModel.editTaskDraft.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val hasUpdateBadge = updateState is UpdateUiState.Available || updateState is UpdateUiState.ReadyToInstall
+    val hasPendingNewDraft = newTaskDraft != null && selectedTab != AppTab.CATEGORIES
 
     var showTaskEditor by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<TaskWithDetails?>(null) }
@@ -299,18 +302,32 @@ fun WaveLineApp(
                                         .height(1.dp)
                                         .background(waveColors.dockBorder)
                                 )
-                                Surface(
-                                    onClick = onQuickAdd,
-                                    shape = CircleShape,
-                                    color = waveColors.dockActionBg,
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Add,
-                                            contentDescription = "快速添加",
-                                            tint = waveColors.dockActionFg,
-                                            modifier = Modifier.size(19.dp)
+                                Box(modifier = Modifier.size(36.dp)) {
+                                    Surface(
+                                        onClick = onQuickAdd,
+                                        shape = CircleShape,
+                                        color = waveColors.dockActionBg,
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Add,
+                                                contentDescription = "快速添加",
+                                                tint = waveColors.dockActionFg,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                    }
+                                    if (hasPendingNewDraft) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(9.dp)
+                                                .clip(CircleShape)
+                                                .background(waveColors.dockSurface)
+                                                .padding(1.5.dp)
+                                                .clip(CircleShape)
+                                                .background(waveColors.soonColor)
                                         )
                                     }
                                 }
@@ -381,18 +398,32 @@ fun WaveLineApp(
                                         .background(waveColors.dockBorder)
                                 )
 
-                                Surface(
-                                    onClick = onQuickAdd,
-                                    shape = CircleShape,
-                                    color = waveColors.dockActionBg,
-                                    modifier = Modifier.size(38.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Add,
-                                            contentDescription = if (selectedTab == AppTab.CATEGORIES) "新建分类" else "记录时间节点",
-                                            tint = waveColors.dockActionFg,
-                                            modifier = Modifier.size(20.dp)
+                                Box(modifier = Modifier.size(38.dp)) {
+                                    Surface(
+                                        onClick = onQuickAdd,
+                                        shape = CircleShape,
+                                        color = waveColors.dockActionBg,
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Add,
+                                                contentDescription = if (selectedTab == AppTab.CATEGORIES) "新建分类" else "记录时间节点",
+                                                tint = waveColors.dockActionFg,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                    if (hasPendingNewDraft) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(9.dp)
+                                                .clip(CircleShape)
+                                                .background(waveColors.dockSurface)
+                                                .padding(1.5.dp)
+                                                .clip(CircleShape)
+                                                .background(waveColors.soonColor)
                                         )
                                     }
                                 }
@@ -447,13 +478,22 @@ fun WaveLineApp(
         )
     }
 
-    // Add / Edit Task Modal Bottom Sheet
+    // Add / Edit Task Modal Bottom Sheet (with auto-persisted draft cache)
     if (showTaskEditor) {
+        val currentEditing = editingTask
+        val matchingDraft = if (currentEditing == null) {
+            newTaskDraft
+        } else {
+            editTaskDraft?.takeIf { it.editingTaskId == currentEditing.task.id }
+        }
         TaskEditorSheet(
-            editingTask = editingTask,
+            editingTask = currentEditing,
+            initialDraft = matchingDraft,
             categories = categories,
             defaultStartReminderMinutes = preferences.defaultStartReminderMinutes,
             defaultDeadlineReminderMinutes = preferences.defaultDeadlineReminderMinutes,
+            onDraftChanged = viewModel::cacheTaskDraft,
+            onClearDraft = { viewModel.clearTaskDraft(currentEditing?.task?.id) },
             onDismiss = {
                 showTaskEditor = false
                 editingTask = null
