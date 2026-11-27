@@ -103,7 +103,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private const val H_MIN_ZOOM = 0.68f
+private const val H_MIN_ZOOM = 0.58f
 private const val H_MAX_ZOOM = 1.85f
 
 @Composable
@@ -265,17 +265,21 @@ fun WaveTimelineView(
             .coerceAtLeast(minWaveYPx + with(density) { 24.dp.toPx() })
         val availableHalfCorridor = ((maxWaveYPx - minWaveYPx) * 0.5f).coerceAtLeast(with(density) { 12.dp.toPx() })
 
-        // Cap the deck half-span ergonomically (max 58dp portrait / 42dp landscape) while leaving crisp sky clearance!
-        val maxDeckHalfPx = with(density) { (if (isCompactLandscape) 42.dp else 58.dp).toPx() }
+        // Goldilocks deck spacing (74dp portrait / 48dp landscape): gently lifts top cards & lowers bottom cards
+        // for generous rainbow bridge & pill sky clearance without pushing cards too close to top bar or bottom dock!
+        val maxDeckHalfPx = with(density) { (if (isCompactLandscape) 48.dp else 74.dp).toPx() }
         val deckHalfSpanPx = availableHalfCorridor.coerceAtMost(maxDeckHalfPx)
 
-        // Slight optical upward lift when extra height exists -> bottom cards sit comfortably mid-screen, clear of Zoom HUD!
+        // Slight optical upward lift when extra height exists -> bottom cards sit comfortably clear of dock & Zoom HUD!
         val extraSlackPx = ((availableHalfCorridor - deckHalfSpanPx) * 2f).coerceAtLeast(0f)
-        val centerYPx = (minWaveYPx + maxWaveYPx) * 0.5f - extraSlackPx * 0.16f
+        val centerYPx = (minWaveYPx + maxWaveYPx) * 0.5f - extraSlackPx * 0.14f
 
-        val amplitudePx = (deckHalfSpanPx * 0.78f * animatedZoom.coerceIn(0.88f, 1.0f))
-            .coerceAtLeast(with(density) { 12.dp.toPx() })
-        val maxSafeHorizonArchPx = (deckHalfSpanPx * 0.64f).coerceAtLeast(with(density) { 12.dp.toPx() })
+        val amplitudePx = (deckHalfSpanPx * (if (isCompactLandscape) 0.52f else 0.48f) * animatedZoom.coerceIn(0.88f, 1.0f))
+            .coerceIn(
+                with(density) { (if (isCompactLandscape) 11.dp else 14.dp).toPx() },
+                with(density) { (if (isCompactLandscape) 25.dp else 36.dp).toPx() }
+            )
+        val maxSafeHorizonArchPx = (deckHalfSpanPx * 0.56f).coerceAtLeast(with(density) { 14.dp.toPx() })
 
         // Mapped node X coordinates so PROPORTIONAL mode aligns every node cleanly to its exact Peak/Trough crest!
         val nodeXsPx = remember(layout.nodes, animatedZoom, density) {
@@ -326,9 +330,10 @@ fun WaveTimelineView(
         }
         val regularSpanArcs = remember(layout.spanArcs) { layout.spanArcs.filter { !it.isLongSpan } }
         val regularLaneStepPx = with(density) { 8.dp.toPx() }
-        val portalFadeTipPx = with(density) { 18.dp.toPx() }
-        val basePortalTailPx = with(density) { (92f * animatedZoom.coerceIn(0.86f, 1.12f)).dp.toPx() }
-        val minPortalTailPx = with(density) { 48.dp.toPx() }
+        // Concise, graceful quarter-arch unclosed extension (~62dp + 12dp fade tip, capped before neighboring node)
+        val portalFadeTipPx = with(density) { 12.dp.toPx() }
+        val basePortalTailPx = with(density) { (62f * animatedZoom.coerceIn(0.88f, 1.08f)).dp.toPx() }
+        val minPortalTailPx = with(density) { 38.dp.toPx() }
 
         fun nextGapAfterX(x: Float): Float {
             val nextX = sortedNodeXs.firstOrNull { it > x + 4f } ?: return 9999f
@@ -473,14 +478,15 @@ fun WaveTimelineView(
             val endIsPeak = nodesByTaskAndType[arc.taskId to TimelineNodeType.DEADLINE]?.wavePosition == WavePosition.PEAK
 
             val startTailLen = basePortalTailPx
-                .coerceAtMost(minOf(spanW * 0.30f, nextGapAfterX(sx) * 0.64f))
-                .coerceAtLeast(minPortalTailPx.coerceAtMost(spanW * 0.36f))
+                .coerceAtMost(minOf(spanW * 0.25f, nextGapAfterX(sx) * 0.52f))
+                .coerceAtLeast(minPortalTailPx.coerceAtMost(spanW * 0.30f))
             val endTailLen = basePortalTailPx
-                .coerceAtMost(minOf(spanW * 0.30f, prevGapBeforeX(ex) * 0.64f))
-                .coerceAtLeast(minPortalTailPx.coerceAtMost(spanW * 0.36f))
+                .coerceAtMost(minOf(spanW * 0.25f, prevGapBeforeX(ex) * 0.52f))
+                .coerceAtLeast(minPortalTailPx.coerceAtMost(spanW * 0.30f))
 
-            val startShoulder = minOf(startTailLen * 0.36f, with(density) { 26.dp.toPx() })
-            val endShoulder = minOf(endTailLen * 0.36f, with(density) { 26.dp.toPx() })
+            // Quarter-arch spans the entire tailLen smoothly -> graceful natural rainbow curve with zero sharp bend!
+            val startShoulder = startTailLen
+            val endShoulder = endTailLen
 
             val startLaneY = pickFlatPortalLaneY(
                 anchorX = sx,
@@ -876,11 +882,13 @@ fun WaveTimelineView(
                 val pillHalfHeightPx = with(density) { 9.5.dp.toPx() }
                 val corridorMinY = upperDeckBeakY + with(density) { 4.dp.toPx() }
                 val corridorMaxY = lowerDeckBeakY - with(density) { 4.dp.toPx() }
-                val bridgePadPx = with(density) { 6.dp.toPx() }
-                val wavePadPx = with(density) { 6.dp.toPx() }
-                val nodeAvoidRadiusPx = with(density) { 17.dp.toPx() }
-                val tetherPadXPx = with(density) { 6.dp.toPx() }
-                val tetherPadYPx = with(density) { 3.dp.toPx() }
+                val bridgePadPx = with(density) { 7.dp.toPx() }
+                val wavePadPx = with(density) { 7.dp.toPx() }
+                val nodeAvoidRadiusPx = with(density) { 18.dp.toPx() }
+                val tetherPadXPx = with(density) { 7.dp.toPx() }
+                val tetherPadYPx = with(density) { 4.dp.toPx() }
+                // Progressive Zoom Level-of-Detail (LOD): cleanly fade out secondary pills during zoomed-out overview!
+                val pillLodAlpha = ((animatedZoom - 0.82f) / 0.14f).coerceIn(0f, 1f)
 
                 fun rectIntersectsAnyBridge(rect: Rect): Boolean {
                     val x0 = rect.left - bridgePadPx
@@ -1035,6 +1043,9 @@ fun WaveTimelineView(
 
                 resolvedLongPortals.forEach { portal ->
                     val arc = portal.arc
+                    val isTaskFocused = focusedTaskId == arc.taskId
+                    val effectiveLodAlpha = if (isTaskFocused) 1f else pillLodAlpha
+                    if (effectiveLodAlpha < 0.05f) return@forEach
                     val startMillis = arc.taskWithDetails.task.startTimeMillis ?: return@forEach
                     val deadlineMillis = arc.taskWithDetails.task.deadlineMillis ?: return@forEach
                     val catColor = Color(arc.categoryColorHex)
@@ -1084,7 +1095,7 @@ fun WaveTimelineView(
                             border = BorderStroke(1.dp, catColor.copy(alpha = if (arc.isDimmed) 0.2f else 0.72f)),
                             shadowElevation = 2.dp,
                             modifier = Modifier
-                                .alpha(if (arc.isDimmed) 0.30f else 1f)
+                                .alpha((if (arc.isDimmed) 0.30f else 1f) * effectiveLodAlpha)
                                 .offset {
                                     IntOffset(
                                         x = (startChipPos.x - startHalfW).roundToInt(),
@@ -1143,7 +1154,7 @@ fun WaveTimelineView(
                             border = BorderStroke(1.dp, catColor.copy(alpha = if (arc.isDimmed) 0.2f else 0.72f)),
                             shadowElevation = 2.dp,
                             modifier = Modifier
-                                .alpha(if (arc.isDimmed) 0.30f else 1f)
+                                .alpha((if (arc.isDimmed) 0.30f else 1f) * effectiveLodAlpha)
                                 .offset {
                                     IntOffset(
                                         x = (endChipPos.x - endHalfW).roundToInt(),
@@ -1216,6 +1227,9 @@ fun WaveTimelineView(
                 //     Compute exact [minArcY, maxArcY] across the pill's FULL width and float cleanly ABOVE or BELOW
                 //     the middle of the rainbow bridge with 100% STRICT ZERO OCCLUSION!
                 regularSpanArcs.forEach { arc ->
+                    val isTaskFocused = focusedTaskId == arc.taskId
+                    val effectiveLodAlpha = if (isTaskFocused) 1f else pillLodAlpha
+                    if (effectiveLodAlpha < 0.05f) return@forEach
                     val startMillis = arc.taskWithDetails.task.startTimeMillis ?: return@forEach
                     val deadlineMillis = arc.taskWithDetails.task.deadlineMillis ?: return@forEach
                     val sx = mapNodeX(arc.startXDp)
@@ -1279,7 +1293,7 @@ fun WaveTimelineView(
                         border = BorderStroke(1.dp, catColor.copy(alpha = if (arc.isDimmed) 0.2f else 0.65f)),
                         shadowElevation = 2.dp,
                         modifier = Modifier
-                            .alpha(if (arc.isDimmed) 0.32f else 1f)
+                            .alpha((if (arc.isDimmed) 0.32f else 1f) * effectiveLodAlpha)
                             .offset {
                                 IntOffset(
                                     x = (badgePos.x - halfW).roundToInt(),
@@ -1453,14 +1467,18 @@ private fun evalSpanArcY(
         return baseY + laneOffset
     }
     val t = ((x - sx) / (ex - sx)).coerceIn(0f, 1f)
+    val sy = baseWaveY(sx)
+    val ey = baseWaveY(ex)
+    val straightY = sy + (ey - sy) * t
     val direction = if (laneIndex % 2 == 0) -1f else 1f
     val laneFactor = when (laneIndex) {
         0, 1 -> 1.0f
         2, 3 -> 0.72f
-        else -> 0.50f
+        else -> 0.52f
     }
-    val archLift = direction * sin(PI * t).toFloat() * maxArchPx * laneFactor * horizonArchFactor
-    return baseY + laneOffset * (1f - horizonArchFactor) + archLift
+    // ONE single pure unimodal rainbow arch peak in 星桥轨 (zero multi-bump wave ripples!)
+    val singlePeakArchY = straightY + direction * sin(PI * t).toFloat() * maxArchPx * laneFactor
+    return (baseY + laneOffset) * (1f - horizonArchFactor) + singlePeakArchY * horizonArchFactor
 }
 
 private fun computeLaneOffsetPx(laneIndex: Int, stepPx: Float): Float {
@@ -1504,12 +1522,14 @@ private data class ResolvedFlatLongPortal(
 )
 
 /**
- * Silky S-curve takeoff (horizontal tangent at BOTH node exit and flat rail entry) -> NO stiff 90° plumbing pipe!
+ * Graceful single quarter-arch rainbow curve (sin(PI/2 * t)):
+ * smooth organic arch leaving the node and flattening cleanly to horizontal tangent at the tip!
+ * Zero sharp elbow, zero multiple bumps/undulations!
  */
 private fun evalFlatShoulderY(dxNorm: Float, anchorY: Float, laneY: Float): Float {
     val t = dxNorm.coerceIn(0f, 1f)
-    val smooth = t * t * (3f - 2f * t)
-    return anchorY + (laneY - anchorY) * smooth
+    val arch = sin(PI * 0.5 * t).toFloat()
+    return anchorY + (laneY - anchorY) * arch
 }
 
 private fun evalFlatPortalY(
@@ -1544,16 +1564,10 @@ private fun DrawScope.drawFlatLongSpanPortalArc(
         else -> 1f
     }
 
-    // 1. Outgoing smooth-takeoff flat unclosed rainbow bridge from Start node (zero 90° elbow, zero undulations!)
+    // 1. Outgoing concise quarter-arch rainbow bridge from Start node (smooth natural rainbow curve, zero sharp bend!)
     val startEndX = portal.sx + portal.startTailLen
-    val launchPath = Path().apply {
-        moveTo(portal.sx, portal.sy)
-        cubicTo(
-            portal.sx + portal.startShoulder * 0.45f, portal.sy,
-            portal.sx + portal.startShoulder * 0.55f, portal.startLaneY,
-            portal.sx + portal.startShoulder, portal.startLaneY
-        )
-        lineTo(startEndX, portal.startLaneY)
+    val launchPath = buildMorphedWavePath(portal.sx, startEndX) { x ->
+        evalFlatPortalY(x, portal.sx, portal.sy, portal.startLaneY, portal.startShoulder, isStart = true)
     }
     drawPath(
         path = launchPath,
@@ -1603,16 +1617,10 @@ private fun DrawScope.drawFlatLongSpanPortalArc(
         pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), -flowPhase * 24f)
     )
 
-    // 2. Incoming smooth-landing flat unclosed rainbow bridge arriving at Deadline node (zero 90° elbow, zero undulations!)
+    // 2. Incoming concise quarter-arch rainbow bridge arriving at Deadline node (smooth natural rainbow curve, zero sharp bend!)
     val endStartX = portal.ex - portal.endTailLen
-    val landPath = Path().apply {
-        moveTo(endStartX, portal.endLaneY)
-        lineTo(portal.ex - portal.endShoulder, portal.endLaneY)
-        cubicTo(
-            portal.ex - portal.endShoulder * 0.55f, portal.endLaneY,
-            portal.ex - portal.endShoulder * 0.45f, portal.ey,
-            portal.ex, portal.ey
-        )
+    val landPath = buildMorphedWavePath(endStartX, portal.ex) { x ->
+        evalFlatPortalY(x, portal.ex, portal.ey, portal.endLaneY, portal.endShoulder, isStart = false)
     }
     drawPath(
         path = landPath,

@@ -102,7 +102,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private const val V_MIN_ZOOM = 0.68f
+private const val V_MIN_ZOOM = 0.62f
 private const val V_MAX_ZOOM = 1.85f
 private val V_BEAK_WIDTH_DP = 10.dp
 
@@ -293,9 +293,10 @@ fun VerticalWaveTimelineView(
         // Regular vertical curved Star Bridges stay untouched as v4.2.0!
         val regularVSpans = remember(layout.spanArcs) { layout.spanArcs.filter { !it.isLongSpan } }
         val regularVLaneStepPx = with(density) { 8.dp.toPx() }
-        val vPortalFadeTipPx = with(density) { 16.dp.toPx() }
-        val vBasePortalTailPx = with(density) { (82f * animatedZoom.coerceIn(0.86f, 1.12f)).dp.toPx() }
-        val vMinPortalTailPx = with(density) { 44.dp.toPx() }
+        // Concise, graceful quarter-arch vertical unclosed extension (~56dp + 10dp fade tip)
+        val vPortalFadeTipPx = with(density) { 10.dp.toPx() }
+        val vBasePortalTailPx = with(density) { (56f * animatedZoom.coerceIn(0.88f, 1.08f)).dp.toPx() }
+        val vMinPortalTailPx = with(density) { 34.dp.toPx() }
         val placedVPortals = mutableListOf<Triple<Float, Float, Float>>() // (y0, y1, laneX)
 
         fun nextYGapAfter(y: Float): Float {
@@ -404,14 +405,14 @@ fun VerticalWaveTimelineView(
             val sx = evalWaveX(sy)
             val ex = evalWaveX(ey)
             val startTailLen = vBasePortalTailPx
-                .coerceAtMost(minOf(spanH * 0.30f, nextYGapAfter(sy) * 0.64f))
-                .coerceAtLeast(vMinPortalTailPx.coerceAtMost(spanH * 0.36f))
+                .coerceAtMost(minOf(spanH * 0.25f, nextYGapAfter(sy) * 0.52f))
+                .coerceAtLeast(vMinPortalTailPx.coerceAtMost(spanH * 0.30f))
             val endTailLen = vBasePortalTailPx
-                .coerceAtMost(minOf(spanH * 0.30f, prevYGapBefore(ey) * 0.64f))
-                .coerceAtLeast(vMinPortalTailPx.coerceAtMost(spanH * 0.36f))
+                .coerceAtMost(minOf(spanH * 0.25f, prevYGapBefore(ey) * 0.52f))
+                .coerceAtLeast(vMinPortalTailPx.coerceAtMost(spanH * 0.30f))
 
-            val startShoulder = minOf(startTailLen * 0.36f, with(density) { 24.dp.toPx() })
-            val endShoulder = minOf(endTailLen * 0.36f, with(density) { 24.dp.toPx() })
+            val startShoulder = startTailLen
+            val endShoulder = endTailLen
 
             val startLaneX = pickFlatVPortalLaneX(sy, sy, sy + startTailLen + vPortalFadeTipPx, sx, startShoulder, isStart = true)
             placedVPortals.add(Triple(sy, sy + startTailLen + vPortalFadeTipPx, startLaneX))
@@ -719,12 +720,14 @@ fun VerticalWaveTimelineView(
                 }
                 val placedVPillRects = mutableListOf<Rect>()
                 val vPillHalfHPx = with(density) { 9.dp.toPx() }
-                val vBridgePadPx = with(density) { 5.5.dp.toPx() }
-                val vWavePadPx = with(density) { 5.5.dp.toPx() }
-                val vNodeAvoidPx = with(density) { 16.dp.toPx() }
-                val vFilamentPadYPx = with(density) { 5.dp.toPx() }
+                val vBridgePadPx = with(density) { 6.5.dp.toPx() }
+                val vWavePadPx = with(density) { 6.5.dp.toPx() }
+                val vNodeAvoidPx = with(density) { 17.dp.toPx() }
+                val vFilamentPadYPx = with(density) { 6.dp.toPx() }
                 val vMaxRightPx = cardLeftEdgePx - with(density) { 5.dp.toPx() }
                 val vMinLeftPx = with(density) { 5.dp.toPx() }
+                // Progressive Zoom LOD: fade secondary pills cleanly when zoomed out for overview!
+                val vPillLodAlpha = ((animatedZoom - 0.82f) / 0.14f).coerceIn(0f, 1f)
 
                 fun vRectHitsAnyBridge(rect: Rect): Boolean {
                     val x0 = rect.left - vBridgePadPx
@@ -853,6 +856,9 @@ fun VerticalWaveTimelineView(
                 // 2A. Vertical Long-Span Portal Chips — hug CLOSE to Start / Deadline time nodes with STRICT zero occlusion!
                 resolvedVLongPortals.forEach { portal ->
                     val arc = portal.arc
+                    val isTaskFocused = focusedTaskId == arc.taskId
+                    val effectiveLodAlpha = if (isTaskFocused) 1f else vPillLodAlpha
+                    if (effectiveLodAlpha < 0.05f) return@forEach
                     val startMillis = arc.taskWithDetails.task.startTimeMillis ?: return@forEach
                     val deadlineMillis = arc.taskWithDetails.task.deadlineMillis ?: return@forEach
                     val catColor = Color(arc.categoryColorHex)
@@ -888,7 +894,7 @@ fun VerticalWaveTimelineView(
                             border = BorderStroke(1.dp, catColor.copy(alpha = if (arc.isDimmed) 0.2f else 0.72f)),
                             shadowElevation = 2.dp,
                             modifier = Modifier
-                                .alpha(if (arc.isDimmed) 0.30f else 1f)
+                                .alpha((if (arc.isDimmed) 0.30f else 1f) * effectiveLodAlpha)
                                 .offset {
                                     IntOffset(
                                         x = (startPos.x - startHalfW).roundToInt(),
@@ -936,7 +942,7 @@ fun VerticalWaveTimelineView(
                             border = BorderStroke(1.dp, catColor.copy(alpha = if (arc.isDimmed) 0.2f else 0.72f)),
                             shadowElevation = 2.dp,
                             modifier = Modifier
-                                .alpha(if (arc.isDimmed) 0.30f else 1f)
+                                .alpha((if (arc.isDimmed) 0.30f else 1f) * effectiveLodAlpha)
                                 .offset {
                                     IntOffset(
                                         x = (endPos.x - endHalfW).roundToInt(),
@@ -1004,6 +1010,9 @@ fun VerticalWaveTimelineView(
 
                 // 2B. Regular Vertical Duration Badges — cleanly beside MIDDLE of its curved bridge with STRICT zero occlusion!
                 regularVSpans.forEach { arc ->
+                    val isTaskFocused = focusedTaskId == arc.taskId
+                    val effectiveLodAlpha = if (isTaskFocused) 1f else vPillLodAlpha
+                    if (effectiveLodAlpha < 0.05f) return@forEach
                     val startMillis = arc.taskWithDetails.task.startTimeMillis ?: return@forEach
                     val deadlineMillis = arc.taskWithDetails.task.deadlineMillis ?: return@forEach
                     val sy = mapNodeY(arc.startXDp)
@@ -1065,7 +1074,7 @@ fun VerticalWaveTimelineView(
                         border = BorderStroke(1.dp, catColor.copy(alpha = if (arc.isDimmed) 0.2f else 0.68f)),
                         shadowElevation = 2.dp,
                         modifier = Modifier
-                            .alpha(if (arc.isDimmed) 0.32f else 1f)
+                            .alpha((if (arc.isDimmed) 0.32f else 1f) * effectiveLodAlpha)
                             .offset {
                                 IntOffset(
                                     x = (badgePos.x - halfW).roundToInt(),
@@ -1220,14 +1229,17 @@ private fun evalVerticalSpanArcX(
         return baseX + laneOffset
     }
     val t = ((y - sy) / (ey - sy)).coerceIn(0f, 1f)
+    val sx = baseWaveX(sy)
+    val ex = baseWaveX(ey)
+    val straightX = sx + (ex - sx) * t
     val laneFactor = when (laneIndex) {
         0 -> 1.0f
         1 -> 0.74f
         else -> 0.52f
     }
-    // Always arches cleanly to the LEFT sky corridor so ZERO right-hand card ever blocks it!
-    val archLeft = -sin(PI * t).toFloat() * maxArchPx * laneFactor * horizonArchFactor
-    return baseX + laneOffset * (1f - horizonArchFactor) + archLeft
+    // ONE single pure smooth left-sky rainbow arch peak in 星桥轨 (zero wave ripples!)
+    val singlePeakX = straightX - sin(PI * t).toFloat() * maxArchPx * laneFactor
+    return (baseX + laneOffset) * (1f - horizonArchFactor) + singlePeakX * horizonArchFactor
 }
 
 private fun buildVerticalWavePath(
@@ -1266,8 +1278,8 @@ private data class ResolvedFlatVLongPortal(
 
 private fun evalFlatVShoulderX(dyNorm: Float, anchorX: Float, laneX: Float): Float {
     val t = dyNorm.coerceIn(0f, 1f)
-    val smooth = t * t * (3f - 2f * t)
-    return anchorX + (laneX - anchorX) * smooth
+    val arch = sin(PI * 0.5 * t).toFloat()
+    return anchorX + (laneX - anchorX) * arch
 }
 
 private fun evalFlatVPortalX(
@@ -1302,16 +1314,10 @@ private fun DrawScope.drawFlatVerticalLongPortal(
         else -> 1f
     }
 
-    // 1. Outgoing smooth-takeoff flat vertical rainbow bridge from Start node (zero 90° elbow, zero undulations!)
+    // 1. Outgoing concise quarter-arch vertical rainbow bridge from Start node (smooth natural arch, zero sharp bend!)
     val startEndY = portal.sy + portal.startTailLen
-    val launchPath = Path().apply {
-        moveTo(portal.sx, portal.sy)
-        cubicTo(
-            portal.sx, portal.sy + portal.startShoulder * 0.45f,
-            portal.startLaneX, portal.sy + portal.startShoulder * 0.55f,
-            portal.startLaneX, portal.sy + portal.startShoulder
-        )
-        lineTo(portal.startLaneX, startEndY)
+    val launchPath = buildVerticalWavePath(portal.sy, startEndY) { y ->
+        evalFlatVPortalX(y, portal.sy, portal.sx, portal.startLaneX, portal.startShoulder, isStart = true)
     }
     drawPath(
         path = launchPath,
@@ -1361,16 +1367,10 @@ private fun DrawScope.drawFlatVerticalLongPortal(
         pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), -flowPhase * 24f)
     )
 
-    // 2. Incoming smooth-landing flat vertical rainbow bridge arriving at Deadline node (zero 90° elbow, zero undulations!)
+    // 2. Incoming concise quarter-arch vertical rainbow bridge arriving at Deadline node (smooth natural arch, zero sharp bend!)
     val endStartY = portal.ey - portal.endTailLen
-    val landPath = Path().apply {
-        moveTo(portal.endLaneX, endStartY)
-        lineTo(portal.endLaneX, portal.ey - portal.endShoulder)
-        cubicTo(
-            portal.endLaneX, portal.ey - portal.endShoulder * 0.55f,
-            portal.ex, portal.ey - portal.endShoulder * 0.45f,
-            portal.ex, portal.ey
-        )
+    val landPath = buildVerticalWavePath(endStartY, portal.ey) { y ->
+        evalFlatVPortalX(y, portal.ey, portal.ex, portal.endLaneX, portal.endShoulder, isStart = false)
     }
     drawPath(
         path = landPath,
