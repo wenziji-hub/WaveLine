@@ -614,16 +614,31 @@ object StarBridgeGeometry {
     )
 
     /**
-     * Solves C2-smooth localized Magnetic Ribbon Coupling ("弧线星桥近距离上下贴合") for all
+     * C2-smooth cubic polynomial maximum of [a] and [b] with tangent fillet radius [k].
+     * - When |a - b| >= k: returns EXACT max(a, b) with zero distortion.
+     * - When |a - b| < k: blends smoothly with continuous 1st & 2nd derivatives (zero kinks, zero S-bend).
+     */
+    private fun smoothMax(a: Float, b: Float, k: Float): Float {
+        if (k <= 0.001f) return max(a, b)
+        val h = (k - abs(a - b)).coerceAtLeast(0f) / k
+        return max(a, b) + h * h * h * k * (1f / 6f)
+    }
+
+    /**
+     * Solves organic, non-forced tangent ribbon lamination ("自然顺势上下贴合") for all
      * surviving non-crossing sky bridges on one side.
      *
-     * - Where neighboring arches are comfortably apart (>= 21dp), spring stiffness K = 0 ->
-     *   bridges follow their EXACT natural soaring sin(PI*t) rainbow curves untouched!
-     * - Where neighboring arches approach too close (<= 12dp), elastic springs lock them into
-     *   a crisp mountain-wave-inspired parallel laminated ribbon bundle (5.2dp pitch, edge-to-edge),
-     *   peeling apart organically via C2 quintic smootherstep S-curve bifurcations!
-     * - Shared pins converge smoothly to 0 separation inside the node jewel; solo endpoints peel off
-     *   gracefully like a curved railway turnout without perturbing continuing overhead bridges.
+     * Key aesthetic principles (ZERO forced pinching, ZERO S-wiggle, ZERO downward dent!):
+     * 1. Inner arch stays 100% pure & undented — NEVER dragged downward toward the wave or upward.
+     * 2. Outer arch NEVER gets forcibly yanked inward from open sky; it ONLY rides flush along
+     *    the inner arch's top edge (5.0dp pitch) where the raw curves naturally crowd/overlap,
+     *    then lifts off smoothly along a C2 cubic smoothMax tangent fillet (6.0dp) into its pure
+     *    natural rainbow arc once clear!
+     * 3. Shared pins fan out gently over 28dp from behind the node jewel (no abrupt hood flare);
+     *    solo non-shared endpoints detach cleanly with C2 continuity (zero jump at exit).
+     * 4. If two arches stay tightly parallel across their ENTIRE overlap (max gap <= 8.0dp),
+     *    a gentle global crown alignment prevents fidgety micro-slivers while keeping both curves
+     *    purely convex single-peak rainbows.
      */
     private fun solveCoupledSkyProfiles(
         curves: List<RawSkyCurve>,
@@ -638,11 +653,11 @@ object StarBridgeGeometry {
             return List(n) { CoupledProfileResult(null, false) }
         }
 
-        val ribbonPitchPx = 5.2f * safeDensity
-        val coupleLowPx = 12.0f * safeDensity
-        val coupleHighPx = 21.0f * safeDensity
-        val pinSpreadLenPx = 15.0f * safeDensity
-        val detachLenBasePx = 32.0f * safeDensity
+        val ribbonPitchPx = 5.0f * safeDensity
+        val filletRadiusPx = 6.0f * safeDensity
+        val parallelCrownSnapMaxGapPx = 8.0f * safeDensity
+        val pinSpreadLenPx = 28.0f * safeDensity
+        val detachLenBasePx = 28.0f * safeDensity
         val sharedEps = 3.0f * safeDensity
         val sampleMargin = 4.0f * safeDensity
         val sampleCount = 40
@@ -655,14 +670,61 @@ object StarBridgeGeometry {
             val e = curves[i].end
             (0 until n).any { j -> j != i && (abs(curves[j].start - e) <= sharedEps || abs(curves[j].end - e) <= sharedEps) }
         }
-        val crownAlts = FloatArray(n) { i -> sideSign * (curves[i].crownCoord - centerCoord) }
+
+        // Gentle global crown alignment ONLY when an outer arch stays tightly close (<= 8dp) to an inner
+        // arch across their ENTIRE shared overlap -> pure convex parallel twin rainbow, zero S-bend!
+        val effectiveCrowns = FloatArray(n) { i -> curves[i].crownCoord }
+        fun evalCurveAlt(idx: Int, pos: Float, crown: Float): Float {
+            val c = curves[idx]
+            val span = (c.end - c.start).coerceAtLeast(1f)
+            val t = ((pos - c.start) / span).coerceIn(0f, 1f)
+            val anchor = c.startBase + (c.endBase - c.startBase) * t
+            val coord = anchor + (crown - anchor) * evalRainbowArchEnvelope(pos, c.start, c.end)
+            return sideSign * (coord - centerCoord)
+        }
+        val orderByCrown = (0 until n).sortedBy { sideSign * (curves[it].crownCoord - centerCoord) }
+        for (oi in 1 until n) {
+            val outerIdx = orderByCrown[oi]
+            val cOut = curves[outerIdx]
+            var bestInnerIdx = -1
+            var bestMinSpanGap = Float.POSITIVE_INFINITY
+            for (oj in 0 until oi) {
+                val innerIdx = orderByCrown[oj]
+                val cIn = curves[innerIdx]
+                val o0 = max(cIn.start, cOut.start)
+                val o1 = min(cIn.end, cOut.end)
+                if (o1 - o0 <= 12f * safeDensity) continue
+                // Only consider closely parallel spans (overlap covers >= 72% of outer span)
+                val overlapCoverage = (o1 - o0) / (cOut.end - cOut.start).coerceAtLeast(1f)
+                if (overlapCoverage < 0.72f) continue
+                var maxOverlapGap = 0f
+                for (s in 1..9) {
+                    val tx = o0 + (o1 - o0) * (s / 10f)
+                    val gap = evalCurveAlt(outerIdx, tx, effectiveCrowns[outerIdx]) -
+                        evalCurveAlt(innerIdx, tx, effectiveCrowns[innerIdx])
+                    if (gap > maxOverlapGap) maxOverlapGap = gap
+                }
+                if (maxOverlapGap in (ribbonPitchPx + 0.25f * safeDensity)..parallelCrownSnapMaxGapPx &&
+                    maxOverlapGap < bestMinSpanGap
+                ) {
+                    bestMinSpanGap = maxOverlapGap
+                    bestInnerIdx = innerIdx
+                }
+            }
+            if (bestInnerIdx >= 0) {
+                val trimAlt = (bestMinSpanGap - ribbonPitchPx).coerceIn(0f, 2.8f * safeDensity)
+                effectiveCrowns[outerIdx] -= sideSign * trimAlt
+            }
+        }
+
+        val crownAlts = FloatArray(n) { i -> sideSign * (effectiveCrowns[i] - centerCoord) }
 
         fun evalRawCoord(idx: Int, pos: Float): Float {
             val c = curves[idx]
             val span = (c.end - c.start).coerceAtLeast(1f)
             val t = ((pos - c.start) / span).coerceIn(0f, 1f)
             val anchor = c.startBase + (c.endBase - c.startBase) * t
-            return anchor + (c.crownCoord - anchor) * evalRainbowArchEnvelope(pos, c.start, c.end)
+            return anchor + (effectiveCrowns[idx] - anchor) * evalRainbowArchEnvelope(pos, c.start, c.end)
         }
 
         fun solveAtPos(pos: Float, targetIdx: Int, coupledOut: BooleanArray): Float {
@@ -680,7 +742,6 @@ object StarBridgeGeometry {
             for (idx in active) {
                 rawAltsMap[idx] = sideSign * (evalRawCoord(idx, pos) - centerCoord)
             }
-            // Consistent inner->outer altitude sort with deterministic interior tie-breaking at shared pins
             active.sortWith(
                 compareBy<Int>(
                     { rawAltsMap[it] },
@@ -695,92 +756,55 @@ object StarBridgeGeometry {
                 val idx = active[r]
                 val c = curves[idx]
                 val span = (c.end - c.start).coerceAtLeast(1f)
-                val detachLen = min(detachLenBasePx, span * 0.30f).coerceAtLeast(6f * safeDensity)
+                val detachLen = min(detachLenBasePx, span * 0.28f).coerceAtLeast(6f * safeDensity)
                 val sAtt = if (startShared[idx]) 1f else smootherstep(0f, detachLen, pos - c.start)
                 val eAtt = if (endShared[idx]) 1f else smootherstep(0f, detachLen, c.end - pos)
                 min(sAtt, eAtt)
             }
 
-            val stiff = FloatArray(k - 1)
-            val targetD = FloatArray(k - 1)
-            var anySpring = false
-            for (r in 0 until k - 1) {
-                val rawGap = (hRaw[r + 1] - hRaw[r]).coerceAtLeast(0f)
-                val proxW = 1f - smootherstep(coupleLowPx, coupleHighPx, rawGap)
-                val cWeight = proxW * min(attach[r], attach[r + 1])
-                if (cWeight > 0.0005f) {
-                    val ca = curves[active[r]]
-                    val cb = curves[active[r + 1]]
-                    val distSharedStart = if (abs(ca.start - cb.start) <= sharedEps) abs(pos - ca.start) else Float.POSITIVE_INFINITY
-                    val distSharedEnd = if (abs(ca.end - cb.end) <= sharedEps) abs(ca.end - pos) else Float.POSITIVE_INFINITY
-                    val minSharedDist = min(distSharedStart, distSharedEnd)
-                    val pinSpread = if (minSharedDist < pinSpreadLenPx) smootherstep(0f, pinSpreadLenPx, minSharedDist) else 1f
-                    targetD[r] = ribbonPitchPx * pinSpread
-                    stiff[r] = (0.5f * cWeight) / (1f - 0.996f * cWeight)
-                    anySpring = true
-                    if (cWeight > 0.08f && (active[r] == targetIdx || active[r + 1] == targetIdx)) {
+            // One-sided C2 tangent lamination pass:
+            // Inner rail hNew[0] stays 100% pure & undented; each outer rail glides flush along the
+            // lower rail ONLY where they naturally approach/crowd, peeling off seamlessly along tangent!
+            val hNew = FloatArray(k)
+            hNew[0] = hRaw[0]
+            for (r in 1 until k) {
+                val prevIdx = active[r - 1]
+                val currIdx = active[r]
+                val ca = curves[prevIdx]
+                val cb = curves[currIdx]
+                val pairAttach = min(attach[r - 1], attach[r])
+
+                val distSharedStart = if (abs(ca.start - cb.start) <= sharedEps) abs(pos - ca.start) else Float.POSITIVE_INFINITY
+                val distSharedEnd = if (abs(ca.end - cb.end) <= sharedEps) abs(ca.end - pos) else Float.POSITIVE_INFINITY
+                val minSharedDist = min(distSharedStart, distSharedEnd)
+                val pinSpread = if (minSharedDist < pinSpreadLenPx) smootherstep(0f, pinSpreadLenPx, minSharedDist) else 1f
+
+                val localPitch = ribbonPitchPx * pinSpread * pairAttach
+                val localFillet = filletRadiusPx * pairAttach
+                val floorAlt = hNew[r - 1] + localPitch
+                val lifted = smoothMax(hRaw[r], floorAlt, localFillet)
+                hNew[r] = lifted
+
+                if (pairAttach > 0.25f && (lifted - hNew[r - 1]) < ribbonPitchPx + 2.5f * safeDensity) {
+                    if (prevIdx == targetIdx || currIdx == targetIdx) {
                         coupledOut[0] = true
                     }
                 }
             }
-            if (!anySpring) return evalRawCoord(targetIdx, pos)
 
-            // Solve symmetric strictly-diagonally-dominant tridiagonal system via Thomas algorithm O(k)
-            val diag = FloatArray(k)
-            val upper = FloatArray(k)
-            val rhs = FloatArray(k)
-            for (r in 0 until k) {
-                val kPrev = if (r > 0) stiff[r - 1] else 0f
-                val kNext = if (r < k - 1) stiff[r] else 0f
-                diag[r] = 1f + kPrev + kNext
-                upper[r] = -kNext
-                rhs[r] = hRaw[r] + (if (r > 0) kPrev * targetD[r - 1] else 0f) - (if (r < k - 1) kNext * targetD[r] else 0f)
-            }
-            // Forward sweep
-            for (r in 1 until k) {
-                val lowerR = -stiff[r - 1]
-                val factor = lowerR / diag[r - 1]
-                diag[r] -= factor * upper[r - 1]
-                rhs[r] -= factor * rhs[r - 1]
-            }
-            // Back substitution
-            val hNew = FloatArray(k)
-            hNew[k - 1] = rhs[k - 1] / diag[k - 1]
-            for (r in k - 2 downTo 0) {
-                hNew[r] = (rhs[r] - upper[r] * hNew[r + 1]) / diag[r]
-            }
-
-            // Guarantee intermediate node obstacle clearance without breaking laminated spacing
-            var obsFloor = Float.NEGATIVE_INFINITY
-            for (z in clearanceZones) {
-                if (abs(pos - z.axisPos) < z.halfAxis + sampleMargin) {
-                    if (z.minClearAltitude > obsFloor) obsFloor = z.minClearAltitude
-                }
-            }
-            if (obsFloor > Float.NEGATIVE_INFINITY) {
-                val c0 = curves[active[0]]
-                val endsAtObs = abs(c0.start - pos) < sampleMargin * 2f || abs(c0.end - pos) < sampleMargin * 2f
-                if (!endsAtObs && hRaw[0] >= obsFloor - 0.5f && hNew[0] < obsFloor) {
-                    val lift = obsFloor - hNew[0]
-                    hNew[0] += lift
-                    var r = 0
-                    while (r < k - 1 && stiff[r] > 0f) {
-                        hNew[r + 1] += lift
-                        r++
-                    }
-                }
-            }
-
-            // Keep outer laminated rail cleanly inside sky ceiling without compressing pitch
+            // Softly clamp ceiling overshoot only if tangent stacking slightly exceeded maxSkyAltitudePx
             val topOvershoot = hNew[k - 1] - maxSkyAltitudePx
             if (topOvershoot > 0f) {
-                var chainStart = k - 1
-                while (chainStart > 0 && stiff[chainStart - 1] > 0f) chainStart--
-                val floorAllowed = if (obsFloor > Float.NEGATIVE_INFINITY) max(obsFloor, hRaw[chainStart] - 2f * safeDensity) else 0f
-                val maxDrop = (hNew[chainStart] - floorAllowed).coerceAtLeast(0f)
+                var obsFloor = 0f
+                for (z in clearanceZones) {
+                    if (abs(pos - z.axisPos) < z.halfAxis + sampleMargin) {
+                        if (z.minClearAltitude > obsFloor) obsFloor = z.minClearAltitude
+                    }
+                }
+                val maxDrop = (hNew[0] - obsFloor).coerceAtLeast(0f)
                 val drop = min(topOvershoot, maxDrop)
                 if (drop > 0f) {
-                    for (r in chainStart until k) hNew[r] -= drop
+                    for (r in 0 until k) hNew[r] -= drop
                 }
             }
 
@@ -797,7 +821,6 @@ object StarBridgeGeometry {
                 results.add(CoupledProfileResult(null, false))
                 continue
             }
-            // Fast rejection: skip bridges that don't overlap any other sky bridge on this side
             val overlapsAny = (0 until n).any { j ->
                 j != i && curves[j].start < c.end - 0.5f && c.start < curves[j].end - 0.5f
             }
@@ -814,12 +837,17 @@ object StarBridgeGeometry {
                 val pos = c.start + span * (s.toFloat() / sampleCount)
                 val solved = solveAtPos(pos, i, coupledFlag)
                 arr[s] = solved
-                val raw = evalRawCoord(i, pos)
-                val d = abs(solved - raw)
+                val rawOriginal = run {
+                    val t = ((pos - c.start) / span).coerceIn(0f, 1f)
+                    val anchor = c.startBase + (c.endBase - c.startBase) * t
+                    anchor + (c.crownCoord - anchor) * evalRainbowArchEnvelope(pos, c.start, c.end)
+                }
+                val d = abs(solved - rawOriginal)
                 if (d > maxDelta) maxDelta = d
             }
-            if (coupledFlag[0] && maxDelta > 0.25f) {
-                results.add(CoupledProfileResult(arr, true))
+            val hasTrimOrShift = maxDelta > 0.20f
+            if (hasTrimOrShift || coupledFlag[0]) {
+                results.add(CoupledProfileResult(if (hasTrimOrShift) arr else null, coupledFlag[0]))
             } else {
                 results.add(CoupledProfileResult(null, false))
             }

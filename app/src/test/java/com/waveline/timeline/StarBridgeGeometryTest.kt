@@ -19,6 +19,7 @@ import com.waveline.timeline.domain.model.WaveCurveStyle
 import com.waveline.timeline.domain.model.WavePosition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -1353,15 +1354,30 @@ class StarBridgeGeometryTest {
         assertEquals(centerY, StarBridgeGeometry.evalHorizontalBridgeY(bInner, bInner.ex, 1f, 7.5f * d, evalWave), 0.1f)
         assertEquals(centerY, StarBridgeGeometry.evalHorizontalBridgeY(bOuter, bOuter.ex, 1f, 7.5f * d, evalWave), 0.1f)
 
-        // Flush mountain-wave-style lamination (~5.2dp pitch) along the close shared ascent (100+25dp .. 100+55dp)
+        // Flush mountain-wave-style tangent lamination (~5.0dp pitch) along the close shared ascent (100+32dp)
+        // AND verify ZERO forced pinching/denting: inner arch stays 100% pure untouched sine arch,
+        // and outer arch is NEVER yanked downward below its natural raw arch!
         val closeSampleX = 100f * d + 32f * d
         val yInClose = StarBridgeGeometry.evalHorizontalBridgeY(bInner, closeSampleX, 1f, 7.5f * d, evalWave)
         val yOutClose = StarBridgeGeometry.evalHorizontalBridgeY(bOuter, closeSampleX, 1f, 7.5f * d, evalWave)
         val laminatedGapDp = (yInClose - yOutClose) / d
         assertTrue(
-            "Close section must laminate cleanly around ~5.2dp pitch! actual=${laminatedGapDp}dp",
-            laminatedGapDp in 4.6f..6.0f
+            "Close section must laminate cleanly around ~5.0dp pitch! actual=${laminatedGapDp}dp",
+            laminatedGapDp in 4.6f..6.2f
         )
+        assertNull("Inner arch must stay pure & undented (no downward hook or pinch!)", bInner.coupledStarYs)
+
+        // Verify outer arch NEVER bends downward below its raw natural curve (no forced S-pinch!)
+        var checkX = bOuter.sx + 6f * d
+        while (checkX <= bInner.ex - 6f * d) {
+            val actualOuterY = StarBridgeGeometry.evalHorizontalBridgeY(bOuter, checkX, 1f, 7.5f * d, evalWave)
+            val rawOuterY = centerY + (bOuter.crownY - centerY) * StarBridgeGeometry.evalRainbowArchEnvelope(checkX, bOuter.sx, bOuter.ex)
+            assertTrue(
+                "Outer UPPER arch must NEVER be forcibly pulled downward into an S-dent at x=$checkX! actual=$actualOuterY vs raw=$rawOuterY",
+                actualOuterY <= rawOuterY + 0.5f
+            )
+            checkX += 6f * d
+        }
 
         // Natural independent wide separation once arches diverge near inner's right half
         val farSampleX = 310f * d
@@ -1442,7 +1458,7 @@ class StarBridgeGeometryTest {
         val closeY = 100f * d + 32f * d
         val gapDp = (StarBridgeGeometry.evalVerticalBridgeX(innerV, closeY, 1f, 7f * d, evalWaveX) -
             StarBridgeGeometry.evalVerticalBridgeX(outerV, closeY, 1f, 7f * d, evalWaveX)) / d
-        assertTrue("Vertical laminated gap should lock cleanly near 5.2dp, got ${gapDp}dp", gapDp in 4.6f..6.0f)
+        assertTrue("Vertical laminated gap should lock cleanly near 5.0dp, got ${gapDp}dp", gapDp in 4.6f..6.2f)
 
         val xAtCap = StarBridgeGeometry.evalVerticalBridgeX(innerV, capsule.y, 1f, 7f * d, evalWaveX)
         assertTrue("Coupled vertical inner bridge must still clear intermediate capsule! x=$xAtCap", xAtCap < spineX - 12f * d - 2f * d)
