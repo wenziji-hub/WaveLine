@@ -204,4 +204,64 @@ class WaveLayoutEngineTest {
         // Short daily task keeps prime lane 0 even though longProject overlaps it!
         assertEquals(0, shortArc.laneIndex)
     }
+
+    @Test
+    fun fiveHourTaskSpanningSeveralSlots_isNotMisclassifiedAsLongSpan() {
+        val fiveHourTask = TaskWithDetails(
+            task = TimelineTaskEntity(
+                id = 200L,
+                title = "5小时工作流",
+                startTimeMillis = baseNow,
+                deadlineMillis = baseNow + 5 * hour
+            ),
+            category = workCat
+        )
+        // Insert 4 single-point milestones inside the 5-hour span so slot distance = 5
+        val intermediates = (1..4).map { idx ->
+            TaskWithDetails(
+                task = TimelineTaskEntity(
+                    id = 200L + idx,
+                    title = "中途节点$idx",
+                    startTimeMillis = baseNow + idx * hour,
+                    deadlineMillis = null
+                ),
+                category = studyCat
+            )
+        }
+
+        val layout = WaveLayoutEngine.buildLayout(
+            tasks = listOf(fiveHourTask) + intermediates,
+            nowMillis = baseNow + 2 * hour,
+            layoutMode = TimelineLayoutMode.PEAK_TROUGH,
+            timeScale = TimeScale.DAY,
+            selectedCategoryId = null,
+            isolateCategory = false,
+            showCompleted = true
+        )
+
+        val arc = layout.spanArcs.first { it.taskId == 200L }
+        assertFalse("5-hour task must stay a regular bridge, not a long-horizon project", arc.isLongSpan)
+    }
+
+    @Test
+    fun wavePhaseU_alignsUnevenProportionalNodesToExactPeaksAndTroughs() {
+        val nodeXs = listOf(148f, 272f, 520f, 660f)
+        val center = 300f
+        val amp = 50f
+
+        for (i in nodeXs.indices) {
+            val u = WaveLayoutEngine.wavePhaseU(nodeXs[i], nodeXs, 148f, 166f)
+            assertEquals(i.toDouble(), u, 0.0001)
+            val y = WaveLayoutEngine.morphedWaveYForPhase(
+                u = u,
+                centerY = center,
+                amplitude = amp,
+                fromStyle = WaveCurveStyle.SINE_TIDE,
+                toStyle = WaveCurveStyle.SINE_TIDE,
+                progress = 1f
+            )
+            val expectedY = if (i % 2 == 0) center - amp else center + amp
+            assertEquals(expectedY, y, 0.01f)
+        }
+    }
 }

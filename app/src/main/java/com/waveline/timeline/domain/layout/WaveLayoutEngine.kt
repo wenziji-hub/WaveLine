@@ -27,10 +27,11 @@ object WaveLayoutEngine {
     const val DEFAULT_END_PADDING_DP = 196f
     const val PEAK_TROUGH_HALF_WAVE_DP = 176f
     const val PROPORTIONAL_HALF_WAVE_DP = 166f
-    private const val MIN_PROPORTIONAL_ADJACENT_GAP_DP = 112f
+    private const val MIN_PROPORTIONAL_ADJACENT_GAP_DP = 124f
     private const val MAX_PROPORTIONAL_ADJACENT_GAP_DP = 440f
     private const val LONG_SPAN_DURATION_MS = 72L * 3_600_000L // 3 days+
-    private const val LONG_SPAN_MIN_SLOT_DISTANCE = 4
+    private const val LONG_SPAN_SECONDARY_DURATION_MS = 24L * 3_600_000L // 1 day+ if spanning 6+ slots
+    private const val LONG_SPAN_MIN_SLOT_DISTANCE = 6
     private const val DEFAULT_FALLBACK_CATEGORY_COLOR = 0xFF38BDF8L
 
     private data class RawNode(
@@ -55,11 +56,10 @@ object WaveLayoutEngine {
                 (-cos(PI * u)).toFloat()
             }
             WaveCurveStyle.ORGANIC_HILLS -> {
-                // Multi-harmonic organic topography: asymmetric peaks & valleys that never feel repetitive
-                val primary = -0.74 * cos(PI * u)
-                val ridgeMod = -0.22 * cos(PI * u * 0.5 + 0.45) * cos(PI * u)
-                val gentleSwell = 0.14 * sin(PI * u * 0.35)
-                (primary + ridgeMod + gentleSwell).toFloat().coerceIn(-1f, 1f)
+                // Multi-harmonic organic topography: every peak/trough stays expressive (0.64..1.0) without flattening
+                val base = -cos(PI * u)
+                val heightMod = 0.80 + 0.20 * cos(PI * u * 0.5 + 0.55)
+                (base * heightMod).toFloat().coerceIn(-1f, 1f)
             }
             WaveCurveStyle.RIBBON_STEPS -> {
                 // Double cubic-Hermite plateau shaping -> calm level shelves at nodes joined by silky S-curves
@@ -96,6 +96,62 @@ object WaveLayoutEngine {
     }
 
     /**
+     * Computes a smooth monotonic wave phase `u` so that in BOTH Peak-Trough AND Proportional
+     * layouts, node `i` lands squarely at exact integer `u = i` (even = peak, odd = trough).
+     * Because d/du(-cos(PI * u)) == 0 at every integer `i`, adjacent uneven intervals join C1-smoothly!
+     */
+    fun wavePhaseU(
+        pos: Float,
+        nodePositions: List<Float>,
+        startOffset: Float,
+        halfWaveLength: Float
+    ): Double {
+        if (halfWaveLength <= 0.001f) return 0.0
+        if (nodePositions.size <= 1) {
+            val anchor = nodePositions.firstOrNull() ?: startOffset
+            return ((pos - anchor) / halfWaveLength).toDouble()
+        }
+        val first = nodePositions.first()
+        if (pos <= first) {
+            return ((pos - first) / halfWaveLength).toDouble()
+        }
+        val lastIdx = nodePositions.lastIndex
+        val last = nodePositions[lastIdx]
+        if (pos >= last) {
+            return lastIdx.toDouble() + ((pos - last) / halfWaveLength).toDouble()
+        }
+        // Binary search interval nodePositions[lo] <= pos <= nodePositions[lo + 1]
+        var lo = 0
+        var hi = lastIdx
+        while (lo + 1 < hi) {
+            val mid = (lo + hi) ushr 1
+            if (nodePositions[mid] <= pos) lo = mid else hi = mid
+        }
+        val span = (nodePositions[hi] - nodePositions[lo]).coerceAtLeast(1f)
+        val frac = ((pos - nodePositions[lo]) / span).coerceIn(0f, 1f)
+        return lo.toDouble() + frac.toDouble()
+    }
+
+    /**
+     * Smoothly morphs between [fromStyle] and [toStyle] for a precomputed phase [u].
+     */
+    fun morphedWaveYForPhase(
+        u: Double,
+        centerY: Float,
+        amplitude: Float,
+        fromStyle: WaveCurveStyle,
+        toStyle: WaveCurveStyle,
+        progress: Float
+    ): Float {
+        if (fromStyle == toStyle || progress >= 0.999f) {
+            return centerY + amplitude * normalizedWaveFactor(u, toStyle)
+        }
+        val yFrom = centerY + amplitude * normalizedWaveFactor(u, fromStyle)
+        val yTo = centerY + amplitude * normalizedWaveFactor(u, toStyle)
+        return yFrom + (yTo - yFrom) * progress.coerceIn(0f, 1f)
+    }
+
+    /**
      * Smoothly morphs between [fromStyle] and [toStyle] for live animated style transitions.
      */
     fun morphedWaveY(
@@ -108,12 +164,9 @@ object WaveLayoutEngine {
         toStyle: WaveCurveStyle,
         progress: Float
     ): Float {
-        if (fromStyle == toStyle || progress >= 0.999f) {
-            return waveY(x, startOffset, halfWaveLength, centerY, amplitude, toStyle)
-        }
-        val yFrom = waveY(x, startOffset, halfWaveLength, centerY, amplitude, fromStyle)
-        val yTo = waveY(x, startOffset, halfWaveLength, centerY, amplitude, toStyle)
-        return yFrom + (yTo - yFrom) * progress.coerceIn(0f, 1f)
+        if (halfWaveLength <= 0.001f) return centerY
+        val u = ((x - startOffset) / halfWaveLength).toDouble()
+        return morphedWaveYForPhase(u, centerY, amplitude, fromStyle, toStyle, progress)
     }
 
     fun buildLayout(
@@ -381,7 +434,8 @@ object WaveLayoutEngine {
 
                 val durationMs = (deadlineMillis - startMillis).coerceAtLeast(0L)
                 val slotDist = kotlin.math.abs(deadlineNode.slotIndex - startNode.slotIndex)
-                val isLongSpan = durationMs >= LONG_SPAN_DURATION_MS || slotDist >= LONG_SPAN_MIN_SLOT_DISTANCE
+                val isLongSpan = durationMs >= LONG_SPAN_DURATION_MS ||
+                    (durationMs >= LONG_SPAN_SECONDARY_DURATION_MS && slotDist >= LONG_SPAN_MIN_SLOT_DISTANCE)
 
                 unsortedSpans.add(
                     WaveSpanArcLayout(
