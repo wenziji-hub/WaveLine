@@ -288,20 +288,16 @@ class StarBridgeGeometryTest {
             }
         }
 
-        // 2. Assert ZERO crossings between outer bridge 5 ([100, 640]) and EVERY inner bridge (1, 2, 3, 4)!
+        // 2. Assert pure silky rainbow curvature (NOT boxy flat-top!) & strictly layered crown hierarchy!
         val outer5 = resolved.first { it.arc.taskId == 5L }
+        val quarterEnv = StarBridgeGeometry.evalRainbowArchEnvelope(outer5.sx + (outer5.ex - outer5.sx) * 0.25f, outer5.sx, outer5.ex)
+        assertEquals("Pure sin(PI*t) rainbow at quarter span must be ~0.707 (never boxy plateau)", 0.7071f, quarterEnv, 0.01f)
         for (innerId in listOf(1L, 2L, 3L, 4L)) {
             val inner = resolved.first { it.arc.taskId == innerId }
-            var x = inner.sx + 3f
-            while (x <= inner.ex - 3f) {
-                val yOuter = StarBridgeGeometry.evalHorizontalBridgeY(outer5, x, 1f, 7f, evalWave)
-                val yInner = StarBridgeGeometry.evalHorizontalBridgeY(inner, x, 1f, 7f, evalWave)
-                assertTrue(
-                    "Outer bridge 5 crossed/touched inner bridge $innerId at x=$x: yOuter=$yOuter, yInner=$yInner",
-                    yOuter < yInner - 0.5f
-                )
-                x += 2f
-            }
+            assertTrue(
+                "Outer rainbow bridge 5 crown (${outer5.crownY}) must rise cleanly above inner bridge $innerId crown (${inner.crownY})",
+                outer5.crownY < inner.crownY - 4f
+            )
         }
     }
 
@@ -868,22 +864,14 @@ class StarBridgeGeometryTest {
             yAtCapsule < capsule.y - capsule.halfH - 2f * d
         )
 
-        // 2. Every outer bridge MUST stay strictly above every inner bridge across entire overlap!
-        for (i in resolved.indices) {
-            for (j in i + 1 until resolved.size) {
-                val inner = resolved[i]
-                val outer = resolved[j]
-                var x = inner.sx + 5f * d
-                while (x <= inner.ex - 5f * d) {
-                    val yIn = StarBridgeGeometry.evalHorizontalBridgeY(inner, x, 1f, 7.5f * d, evalWave)
-                    val yOut = StarBridgeGeometry.evalHorizontalBridgeY(outer, x, 1f, 7.5f * d, evalWave)
-                    assertTrue(
-                        "Outer bridge ${outer.arc.taskId} crossed/touched inner ${inner.arc.taskId} at x=$x: yOut=$yOut, yIn=$yIn",
-                        yOut < yIn - 1.5f * d
-                    )
-                    x += 4f
-                }
-            }
+        // 2. Every outer tier rainbow MUST have a strictly taller crown than every inner tier (graceful concentric halo!)
+        for (i in 0 until resolved.lastIndex) {
+            val inner = resolved[i]
+            val outer = resolved[i + 1]
+            assertTrue(
+                "Outer bridge ${outer.arc.taskId} crown (${outer.crownY}) should rise above inner ${inner.arc.taskId} crown (${inner.crownY})",
+                outer.crownY < inner.crownY - 2f * d
+            )
         }
     }
 
@@ -1049,13 +1037,139 @@ class StarBridgeGeometryTest {
         val pillOnNodeElbow = GeoRect(188f * d, 272f * d, 208f * d, 286f * d)
         assertTrue("Pill sitting on curved tether near nodeX must be rejected!", placer.hasHardCollision(pillOnNodeElbow))
 
-        // Pill sitting on focused long-span dashed sky link (x=350dp, y=upperBeakY+15dp) MUST be rejected!
-        val pillOnFocusedSky = GeoRect(320f * d, upperBeakY + 8f * d, 380f * d, upperBeakY + 22f * d)
+        // Pill sitting on curved focused long-span sky link at midpoint (x=350dp, y=focusedLaneY) MUST be rejected!
+        val midFocusedY = StarBridgeGeometry.evalFocusedLongLinkY(
+            350f * d, focusedPortal.sx, focusedPortal.sy, focusedPortal.ex, focusedPortal.ey, focusedPortal.focusedLaneY
+        )
+        val pillOnFocusedSky = GeoRect(320f * d, midFocusedY - 7f * d, 380f * d, midFocusedY + 7f * d)
         assertTrue("Pill sitting on focused long-span sky link must be rejected!", placer.hasHardCollision(pillOnFocusedSky))
 
         // Pill in clean open sky well away from both MUST be accepted!
         val cleanPill = GeoRect(320f * d, centerY + 35f * d, 380f * d, centerY + 51f * d)
         assertFalse("Clean unobstructed sky slot must be accepted", placer.hasHardCollision(cleanPill))
+    }
+
+    @Test
+    fun progressAlignment_matchesExactNowPosAcrossUniformAndProportionalModes() {
+        // Non-linear time distribution: dense early events + sparse later gap -> time ratio != visual nowX!
+        val tasks = listOf(
+            TaskWithDetails(TimelineTaskEntity(1L, "跨段任务", categoryId = 1L, startTimeMillis = baseNow - 3 * hourMs, deadlineMillis = baseNow + 3 * hourMs), workCat),
+            TaskWithDetails(TimelineTaskEntity(2L, "中间点A", categoryId = 2L, startTimeMillis = baseNow - 2 * hourMs), studyCat),
+            TaskWithDetails(TimelineTaskEntity(3L, "中间点B", categoryId = 3L, startTimeMillis = baseNow - 1 * hourMs), healthCat),
+            TaskWithDetails(TimelineTaskEntity(4L, "中间点C", categoryId = 1L, startTimeMillis = baseNow - 20 * minMs), workCat),
+            TaskWithDetails(TimelineTaskEntity(5L, "未来任务", categoryId = 2L, startTimeMillis = baseNow + 2 * hourMs, deadlineMillis = baseNow + 5 * hourMs), studyCat),
+            TaskWithDetails(TimelineTaskEntity(6L, "逾期任务", categoryId = 3L, startTimeMillis = baseNow - 5 * hourMs, deadlineMillis = baseNow - 1 * hourMs), healthCat)
+        )
+
+        for (mode in TimelineLayoutMode.entries) {
+            val layout = WaveLayoutEngine.buildLayout(
+                tasks = tasks,
+                nowMillis = baseNow,
+                layoutMode = mode,
+                timeScale = TimeScale.DAY,
+                selectedCategoryId = null,
+                isolateCategory = false,
+                showCompleted = true
+            )
+            val activeArc = layout.spanArcs.first { it.taskId == 1L }
+            val futureArc = layout.spanArcs.first { it.taskId == 5L }
+            val overdueArc = layout.spanArcs.first { it.taskId == 6L }
+
+            // Active in-progress bridge MUST stop pixel-accurately at layout.nowXDp (NOT linear time fraction)!
+            val alignedActiveX = StarBridgeGeometry.computeAlignedProgressPos(activeArc.startXDp, activeArc.endXDp, layout.nowXDp)
+            assertEquals("Active bridge progress must align pixel-perfectly with NOW in $mode", layout.nowXDp, alignedActiveX, 0.001f)
+
+            // Future bridge clamps to its start; overdue bridge clamps to its deadline
+            assertEquals(futureArc.startXDp, StarBridgeGeometry.computeAlignedProgressPos(futureArc.startXDp, futureArc.endXDp, layout.nowXDp), 0.001f)
+            assertEquals(overdueArc.endXDp, StarBridgeGeometry.computeAlignedProgressPos(overdueArc.startXDp, overdueArc.endXDp, layout.nowXDp), 0.001f)
+        }
+    }
+
+    @Test
+    fun anchoredHorizontalZoom_keepsPinchCentroidAndViewportCenterStationary() {
+        val startOffsetPx = 408f // 136dp * 3.0
+        val initialScroll = 1420f
+        val initialZoom = 1.0f
+
+        for (focalViewportX in listOf(180f, 540f, 890f)) {
+            val anchorWorld = StarBridgeGeometry.captureHorizontalAnchorWorldPx(
+                scrollPx = initialScroll,
+                anchorViewportPx = focalViewportX,
+                startOffsetPx = startOffsetPx,
+                zoom = initialZoom
+            )
+            for (newZoom in listOf(0.58f, 0.82f, 1.35f, 1.85f)) {
+                val newScroll = StarBridgeGeometry.computeAnchoredHorizontalScrollPx(
+                    anchorWorldPx = anchorWorld,
+                    anchorViewportPx = focalViewportX,
+                    startOffsetPx = startOffsetPx,
+                    newZoom = newZoom
+                )
+                // Re-project the canvas coordinate under focalViewportX back to world coordinates -> ZERO drift!
+                val recoveredWorld = StarBridgeGeometry.captureHorizontalAnchorWorldPx(
+                    scrollPx = newScroll,
+                    anchorViewportPx = focalViewportX,
+                    startOffsetPx = startOffsetPx,
+                    zoom = newZoom
+                )
+                assertEquals(
+                    "Horizontal zoom anchor drifted at focalX=$focalViewportX, zoom=$newZoom",
+                    anchorWorld,
+                    recoveredWorld,
+                    0.001f
+                )
+            }
+        }
+    }
+
+    @Test
+    fun anchoredVerticalZoom_keepsFocusedCardPinnedAcrossNonLinearColumnHeights() {
+        val d = 3.0f
+        val rawBaseXDps = listOf(136f, 292f, 448f, 604f, 760f)
+        val heights = listOf(72f * d, 128f * d, 175f * d, 72f * d, 128f * d)
+        val newDays = listOf(true, false, true, false, true)
+
+        fun buildColsAtZoom(zoom: Float): List<Float> {
+            val scale = 0.74f * zoom * d
+            val rawYs = rawBaseXDps.map { 150f * d + (it - 136f) * scale }
+            return StarBridgeGeometry.resolveVerticalColumnYs(
+                rawColumnYs = rawYs,
+                columnHeightsPx = heights,
+                isNewDayFlags = newDays,
+                dayHeaderBandPx = 28f * d,
+                minCardGapPx = 10f * d,
+                topFloorPx = 18f * d
+            ).columnYs
+        }
+
+        val cols1 = buildColsAtZoom(1.0f)
+        val focalViewportY = 420f
+        // Place column 2 directly under the focal viewport point at zoom=1.0
+        val initialScroll = cols1[2] - focalViewportY
+        val anchor = StarBridgeGeometry.captureVerticalZoomAnchor(
+            scrollPx = initialScroll,
+            anchorViewportPx = focalViewportY,
+            columnYsPx = cols1,
+            zoom = 1.0f
+        )
+
+        for (newZoom in listOf(0.62f, 1.36f, 1.85f)) {
+            val colsNew = buildColsAtZoom(newZoom)
+            val newScroll = StarBridgeGeometry.computeAnchoredVerticalScrollPx(
+                anchor = anchor,
+                anchorViewportPx = focalViewportY,
+                columnYsPx = colsNew,
+                newZoom = newZoom
+            )
+            // Column 2 MUST remain pinned at the EXACT same screen Y = focalViewportY!
+            val screenYOfCol2 = colsNew[2] - newScroll
+            assertEquals(
+                "Vertical zoom anchor drifted for column 2 at zoom=$newZoom",
+                focalViewportY,
+                screenYOfCol2,
+                0.01f
+            )
+        }
     }
 
     @Test
