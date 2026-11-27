@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -109,6 +110,7 @@ fun WaveLineApp(
     var editingTask by remember { mutableStateOf<TaskWithDetails?>(null) }
     var showCategoryEditor by remember { mutableStateOf(false) }
     var editingCategory by remember { mutableStateOf<CategoryEntity?>(null) }
+    var dismissTimelinePanelsSignal by remember { mutableIntStateOf(0) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -131,6 +133,7 @@ fun WaveLineApp(
     }
 
     val onQuickAdd: () -> Unit = {
+        dismissTimelinePanelsSignal++
         if (selectedTab == AppTab.CATEGORIES) {
             editingCategory = null
             showCategoryEditor = true
@@ -159,6 +162,7 @@ fun WaveLineApp(
                             TimelineScreen(
                                 uiState = timelineUiState,
                                 isDeviceLandscape = isLandscape,
+                                dismissPanelsSignal = dismissTimelinePanelsSignal,
                                 scrollToNowSignal = viewModel.scrollToNowSignal,
                                 scrollToXSignal = viewModel.scrollToXSignal,
                                 onSelectCategory = viewModel::selectCategoryFilter,
@@ -272,7 +276,10 @@ fun WaveLineApp(
                                         icon = icon,
                                         label = tab.label,
                                         showBadgeDot = tab == AppTab.SETTINGS && hasUpdateBadge,
-                                        onClick = { viewModel.selectTab(tab) }
+                                        onClick = {
+                                            dismissTimelinePanelsSignal++
+                                            viewModel.selectTab(tab)
+                                        }
                                     )
                                 }
                                 Box(
@@ -343,7 +350,10 @@ fun WaveLineApp(
                                         icon = icon,
                                         label = tab.label,
                                         showBadgeDot = tab == AppTab.SETTINGS && hasUpdateBadge,
-                                        onClick = { viewModel.selectTab(tab) }
+                                        onClick = {
+                                            dismissTimelinePanelsSignal++
+                                            viewModel.selectTab(tab)
+                                        }
                                     )
                                 }
 

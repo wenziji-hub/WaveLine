@@ -12,6 +12,11 @@ enum class WavePosition {
     TROUGH
 }
 
+enum class BridgeSide {
+    UPPER,
+    LOWER
+}
+
 enum class TaskUrgency(val label: String) {
     COMPLETED("已完成"),
     OVERDUE("已逾期"),
@@ -31,7 +36,19 @@ data class WaveNodeLayout(
     val isPaired: Boolean,
     val isDimmed: Boolean,
     val slotIndex: Int,
-    val urgency: TaskUrgency
+    val urgency: TaskUrgency,
+    val columnIndex: Int = slotIndex,
+    val simultaneousGroupSize: Int = 1,
+    val simultaneousIndex: Int = 0,
+    val deckRank: Int = 0,
+    val sameDeckSimultaneousCount: Int = 1
+)
+
+data class TimeColumnLayout(
+    val columnIndex: Int,
+    val timestampMillis: Long,
+    val xDp: Float,
+    val nodes: List<WaveNodeLayout>
 )
 
 data class WaveSpanArcLayout(
@@ -46,7 +63,11 @@ data class WaveSpanArcLayout(
     val isDimmed: Boolean,
     val isCompleted: Boolean,
     val isLongSpan: Boolean = false,
-    val slotDistance: Int = 1
+    val slotDistance: Int = 1,
+    val bridgeSide: BridgeSide = BridgeSide.UPPER,
+    val concentricTier: Int = 0,
+    val startWavePosition: WavePosition = WavePosition.PEAK,
+    val endWavePosition: WavePosition = WavePosition.TROUGH
 )
 
 data class DayMarkerLayout(
@@ -63,7 +84,8 @@ data class WaveTimelineLayout(
     val totalWidthDp: Float,
     val startOffsetDp: Float,
     val halfWaveLengthDp: Float,
-    val layoutMode: TimelineLayoutMode
+    val layoutMode: TimelineLayoutMode,
+    val timeColumns: List<TimeColumnLayout> = emptyList()
 )
 
 data class TimelineStats(

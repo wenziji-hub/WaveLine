@@ -1,7 +1,10 @@
 package com.waveline.timeline.domain.layout
 
 import com.waveline.timeline.data.local.entity.TaskWithDetails
+import com.waveline.timeline.domain.model.BridgeSide
 import com.waveline.timeline.domain.model.DayMarkerLayout
+import com.waveline.timeline.domain.model.TaskUrgency
+import com.waveline.timeline.domain.model.TimeColumnLayout
 import com.waveline.timeline.domain.model.TimeScale
 import com.waveline.timeline.domain.model.TimelineLayoutMode
 import com.waveline.timeline.domain.model.TimelineNodeType
@@ -23,15 +26,18 @@ import kotlin.math.sign
 import kotlin.math.sin
 
 object WaveLayoutEngine {
-    const val DEFAULT_START_OFFSET_DP = 148f
-    const val DEFAULT_END_PADDING_DP = 196f
-    const val PEAK_TROUGH_HALF_WAVE_DP = 176f
-    const val PROPORTIONAL_HALF_WAVE_DP = 166f
-    private const val MIN_PROPORTIONAL_ADJACENT_GAP_DP = 124f
-    private const val MAX_PROPORTIONAL_ADJACENT_GAP_DP = 440f
+    const val DEFAULT_START_OFFSET_DP = 136f
+    const val DEFAULT_END_PADDING_DP = 176f
+    const val PEAK_TROUGH_HALF_WAVE_DP = 156f
+    const val SIMULTANEOUS_PEAK_TROUGH_GAP_DP = 216f
+    const val PROPORTIONAL_HALF_WAVE_DP = 152f
+    private const val MIN_PROPORTIONAL_ADJACENT_GAP_DP = 120f
+    private const val MIN_SIMULTANEOUS_PROPORTIONAL_GAP_DP = 208f
+    private const val MAX_PROPORTIONAL_ADJACENT_GAP_DP = 380f
     private const val LONG_SPAN_DURATION_MS = 72L * 3_600_000L // 3 days+
-    private const val LONG_SPAN_SECONDARY_DURATION_MS = 24L * 3_600_000L // 1 day+ if spanning 6+ slots
+    private const val LONG_SPAN_SECONDARY_DURATION_MS = 24L * 3_600_000L // 1 day+ if spanning 6+ columns
     private const val LONG_SPAN_MIN_SLOT_DISTANCE = 6
+    private const val MINUTE_BUCKET_MS = 60_000L
     private const val DEFAULT_FALLBACK_CATEGORY_COLOR = 0xFF38BDF8L
 
     private data class RawNode(
@@ -40,6 +46,11 @@ object WaveLayoutEngine {
         val timestampMillis: Long,
         val isPaired: Boolean,
         val isDimmed: Boolean
+    )
+
+    private data class PositionedResult(
+        val nodes: List<WaveNodeLayout>,
+        val columns: List<TimeColumnLayout>
     )
 
     /**
@@ -56,28 +67,25 @@ object WaveLayoutEngine {
                 (-cos(PI * u)).toFloat()
             }
             WaveCurveStyle.ORGANIC_HILLS -> {
-                // Multi-harmonic organic topography: every peak/trough stays expressive (0.64..1.0) without flattening
                 val base = -cos(PI * u)
                 val heightMod = 0.80 + 0.20 * cos(PI * u * 0.5 + 0.55)
                 (base * heightMod).toFloat().coerceIn(-1f, 1f)
             }
             WaveCurveStyle.RIBBON_STEPS -> {
-                // Double cubic-Hermite plateau shaping -> calm level shelves at nodes joined by silky S-curves
                 val s = (-cos(PI * u)).toFloat()
                 val g1 = 1.5f * s - 0.5f * s * s * s
                 val g2 = 1.5f * g1 - 0.5f * g1 * g1 * g1
                 g2.coerceIn(-1f, 1f)
             }
             WaveCurveStyle.PULSE_BEAT -> {
-                // Sculpted rhythmic crests with lively zero crossings
                 val s = (-cos(PI * u)).toFloat()
                 val shaped = sign(s) * abs(s).pow(1.68f)
                 val harmonic = -0.14f * sin(2.0 * PI * u).toFloat()
                 (shaped * 0.92f + harmonic).coerceIn(-1f, 1f)
             }
             WaveCurveStyle.HORIZON_ARC -> {
-                // Serene ultra-minimal horizon curve (paired events rise into arched celestial bridges)
-                (-0.20 * cos(PI * u)).toFloat()
+                // Serene ultra-minimal horizon curve so concentric Star Bridges command the stage
+                (-0.16 * cos(PI * u)).toFloat()
             }
         }
     }
@@ -96,9 +104,10 @@ object WaveLayoutEngine {
     }
 
     /**
-     * Computes a smooth monotonic wave phase `u` so that in BOTH Peak-Trough AND Proportional
-     * layouts, node `i` lands squarely at exact integer `u = i` (even = peak, odd = trough).
-     * Because d/du(-cos(PI * u)) == 0 at every integer `i`, adjacent uneven intervals join C1-smoothly!
+     * Computes a smooth monotonic wave phase `u` so that every distinct TimeColumn `i`
+     * lands squarely at exact integer `u = i` (even = peak, odd = trough) in BOTH Peak-Trough
+     * AND Proportional layouts. Adjacent uneven intervals join C1-smoothly because
+     * d/du(-cos(PI * u)) == 0 at every integer `i`.
      */
     fun wavePhaseU(
         pos: Float,
@@ -120,7 +129,6 @@ object WaveLayoutEngine {
         if (pos >= last) {
             return lastIdx.toDouble() + ((pos - last) / halfWaveLength).toDouble()
         }
-        // Binary search interval nodePositions[lo] <= pos <= nodePositions[lo + 1]
         var lo = 0
         var hi = lastIdx
         while (lo + 1 < hi) {
@@ -132,9 +140,6 @@ object WaveLayoutEngine {
         return lo.toDouble() + frac.toDouble()
     }
 
-    /**
-     * Smoothly morphs between [fromStyle] and [toStyle] for a precomputed phase [u].
-     */
     fun morphedWaveYForPhase(
         u: Double,
         centerY: Float,
@@ -151,9 +156,6 @@ object WaveLayoutEngine {
         return yFrom + (yTo - yFrom) * progress.coerceIn(0f, 1f)
     }
 
-    /**
-     * Smoothly morphs between [fromStyle] and [toStyle] for live animated style transitions.
-     */
     fun morphedWaveY(
         x: Float,
         startOffset: Float,
@@ -251,131 +253,209 @@ object WaveLayoutEngine {
                 totalWidthDp = DEFAULT_START_OFFSET_DP + halfWaveLength * 3f + DEFAULT_END_PADDING_DP,
                 startOffsetDp = DEFAULT_START_OFFSET_DP,
                 halfWaveLengthDp = halfWaveLength,
-                layoutMode = layoutMode
+                layoutMode = layoutMode,
+                timeColumns = emptyList()
             )
         }
 
-        val positionedNodes = when (layoutMode) {
-            TimelineLayoutMode.PEAK_TROUGH -> positionPeakTrough(rawNodes, nowMillis, halfWaveLength)
-            TimelineLayoutMode.PROPORTIONAL -> positionProportional(rawNodes, nowMillis, timeScale)
-        }
+        val positioned = positionColumns(
+            rawNodes = rawNodes,
+            nowMillis = nowMillis,
+            layoutMode = layoutMode,
+            halfWaveLength = halfWaveLength,
+            timeScale = timeScale,
+            focusedTaskId = focusedTaskId
+        )
 
         val nowXDp = computeNowX(
-            positionedNodes = positionedNodes,
+            columns = positioned.columns,
             nowMillis = nowMillis,
             halfWaveLength = halfWaveLength,
             layoutMode = layoutMode,
             timeScale = timeScale
         )
 
-        val spanArcs = buildSpanArcs(positionedNodes, nowMillis)
-        val dayMarkers = buildDayMarkers(positionedNodes, nowMillis, zoneId)
-        val lastNodeX = positionedNodes.maxOf { it.xDp }
+        val spanArcs = buildSpanArcs(positioned.nodes, nowMillis)
+        val dayMarkers = buildDayMarkers(positioned.columns, nowMillis, zoneId)
+        val lastNodeX = positioned.columns.maxOf { it.xDp }
         val totalWidthDp = max(lastNodeX, nowXDp) + DEFAULT_END_PADDING_DP
 
         return WaveTimelineLayout(
-            nodes = positionedNodes,
+            nodes = positioned.nodes,
             spanArcs = spanArcs,
             dayMarkers = dayMarkers,
             nowXDp = nowXDp,
             totalWidthDp = max(totalWidthDp, 720f),
             startOffsetDp = DEFAULT_START_OFFSET_DP,
             halfWaveLengthDp = halfWaveLength,
-            layoutMode = layoutMode
+            layoutMode = layoutMode,
+            timeColumns = positioned.columns
         )
     }
 
-    private fun positionPeakTrough(
+    /**
+     * Groups events sharing the exact same minute into unified simultaneous [TimeColumnLayout]s
+     * so simultaneous timestamps sit at the EXACT same `xDp` instead of artificially one-before-another!
+     * Automatically widens spacing beside multi-node columns so Upper & Lower deck cards never collide.
+     */
+    private fun positionColumns(
         rawNodes: List<RawNode>,
         nowMillis: Long,
-        halfWaveLength: Float
-    ): List<WaveNodeLayout> {
-        return rawNodes.mapIndexed { index, raw ->
-            val xDp = DEFAULT_START_OFFSET_DP + index * halfWaveLength
-            val wavePos = if (index % 2 == 0) WavePosition.PEAK else WavePosition.TROUGH
-            WaveNodeLayout(
-                nodeKey = "${raw.taskWithDetails.task.id}_${raw.nodeType.name}",
-                taskWithDetails = raw.taskWithDetails,
-                nodeType = raw.nodeType,
-                timestampMillis = raw.timestampMillis,
-                xDp = xDp,
-                wavePosition = wavePos,
-                isPaired = raw.isPaired,
-                isDimmed = raw.isDimmed,
-                slotIndex = index,
-                urgency = UrgencyCalculator.evaluateNodeUrgency(
-                    task = raw.taskWithDetails.task,
-                    nodeType = raw.nodeType,
-                    nowMillis = nowMillis
-                )
-            )
+        layoutMode: TimelineLayoutMode,
+        halfWaveLength: Float,
+        timeScale: TimeScale,
+        focusedTaskId: Long?
+    ): PositionedResult {
+        // Group chronologically by minute bucket (UI displays HH:mm)
+        val groupedBuckets = LinkedHashMap<Long, MutableList<RawNode>>()
+        for (raw in rawNodes) {
+            val bucket = Math.floorDiv(raw.timestampMillis, MINUTE_BUCKET_MS)
+            groupedBuckets.getOrPut(bucket) { mutableListOf() }.add(raw)
         }
-    }
 
-    private fun positionProportional(
-        rawNodes: List<RawNode>,
-        nowMillis: Long,
-        timeScale: TimeScale
-    ): List<WaveNodeLayout> {
-        val result = ArrayList<WaveNodeLayout>(rawNodes.size)
-        var previousX = DEFAULT_START_OFFSET_DP
-        var previousTime = rawNodes.first().timestampMillis
+        val bucketList = groupedBuckets.values.toList()
+        val allNodes = ArrayList<WaveNodeLayout>(rawNodes.size)
+        val columns = ArrayList<TimeColumnLayout>(bucketList.size)
 
-        rawNodes.forEachIndexed { index, raw ->
-            val adjustedX = if (index == 0) {
-                DEFAULT_START_OFFSET_DP
-            } else {
-                val deltaHours = (raw.timestampMillis - previousTime).toDouble() / 3_600_000.0
-                val rawDeltaX = (deltaHours * timeScale.pixelsPerHourDp).toFloat()
-                // Clamp huge multi-week empty gaps so users never swipe across thousands of blank pixels
-                val clampedDelta = rawDeltaX.coerceIn(
-                    MIN_PROPORTIONAL_ADJACENT_GAP_DP,
-                    MAX_PROPORTIONAL_ADJACENT_GAP_DP
-                )
-                previousX + clampedDelta
+        var currentX = DEFAULT_START_OFFSET_DP
+        var prevTimestamp = bucketList.first().first().timestampMillis
+        var runningSlot = 0
+
+        bucketList.forEachIndexed { colIdx, rawGroup ->
+            if (colIdx > 0) {
+                val currTimestamp = rawGroup.first().timestampMillis
+                val eitherMulti = bucketList[colIdx - 1].size >= 2 || rawGroup.size >= 2
+                val deltaX = when (layoutMode) {
+                    TimelineLayoutMode.PEAK_TROUGH -> {
+                        if (eitherMulti) SIMULTANEOUS_PEAK_TROUGH_GAP_DP else halfWaveLength
+                    }
+                    TimelineLayoutMode.PROPORTIONAL -> {
+                        val deltaHours = (currTimestamp - prevTimestamp).toDouble() / 3_600_000.0
+                        val rawDelta = (deltaHours * timeScale.pixelsPerHourDp).toFloat()
+                        val minGap = if (eitherMulti) {
+                            MIN_SIMULTANEOUS_PROPORTIONAL_GAP_DP
+                        } else {
+                            MIN_PROPORTIONAL_ADJACENT_GAP_DP
+                        }
+                        rawDelta.coerceIn(minGap, MAX_PROPORTIONAL_ADJACENT_GAP_DP)
+                    }
+                }
+                currentX += deltaX
+                prevTimestamp = currTimestamp
             }
-            previousX = adjustedX
-            previousTime = raw.timestampMillis
 
-            val wavePos = if (index % 2 == 0) WavePosition.PEAK else WavePosition.TROUGH
-            result.add(
-                WaveNodeLayout(
+            val groupSize = rawGroup.size
+            // Inside a simultaneous group, prioritize focused -> non-dimmed -> active -> urgent -> START -> id
+            val orderedGroup = if (groupSize == 1) {
+                rawGroup
+            } else {
+                rawGroup.sortedWith(
+                    compareBy<RawNode>(
+                        { if (it.taskWithDetails.task.id == focusedTaskId) 0 else 1 },
+                        { if (!it.isDimmed) 0 else 1 },
+                        { if (!it.taskWithDetails.task.isCompleted) 0 else 1 },
+                        {
+                            urgencyPriority(
+                                UrgencyCalculator.evaluateNodeUrgency(
+                                    it.taskWithDetails.task,
+                                    it.nodeType,
+                                    nowMillis
+                                )
+                            )
+                        },
+                        { if (it.nodeType == TimelineNodeType.START) 0 else 1 },
+                        { it.taskWithDetails.task.id }
+                    )
+                )
+            }
+
+            val peakCount = if (groupSize == 1) {
+                if (colIdx % 2 == 0) 1 else 0
+            } else {
+                (groupSize + 1) / 2
+            }
+            val troughCount = if (groupSize == 1) {
+                if (colIdx % 2 == 0) 0 else 1
+            } else {
+                groupSize / 2
+            }
+
+            val colNodes = ArrayList<WaveNodeLayout>(groupSize)
+            orderedGroup.forEachIndexed { simIdx, raw ->
+                val wavePos = if (groupSize == 1) {
+                    if (colIdx % 2 == 0) WavePosition.PEAK else WavePosition.TROUGH
+                } else {
+                    if (simIdx % 2 == 0) WavePosition.PEAK else WavePosition.TROUGH
+                }
+                val deckRank = if (groupSize == 1) 0 else simIdx / 2
+                val sameDeckCount = if (wavePos == WavePosition.PEAK) peakCount else troughCount
+
+                val node = WaveNodeLayout(
                     nodeKey = "${raw.taskWithDetails.task.id}_${raw.nodeType.name}",
                     taskWithDetails = raw.taskWithDetails,
                     nodeType = raw.nodeType,
                     timestampMillis = raw.timestampMillis,
-                    xDp = adjustedX,
+                    xDp = currentX,
                     wavePosition = wavePos,
                     isPaired = raw.isPaired,
                     isDimmed = raw.isDimmed,
-                    slotIndex = index,
+                    slotIndex = runningSlot++,
                     urgency = UrgencyCalculator.evaluateNodeUrgency(
                         task = raw.taskWithDetails.task,
                         nodeType = raw.nodeType,
                         nowMillis = nowMillis
-                    )
+                    ),
+                    columnIndex = colIdx,
+                    simultaneousGroupSize = groupSize,
+                    simultaneousIndex = simIdx,
+                    deckRank = deckRank,
+                    sameDeckSimultaneousCount = sameDeckCount
+                )
+                colNodes.add(node)
+                allNodes.add(node)
+            }
+
+            columns.add(
+                TimeColumnLayout(
+                    columnIndex = colIdx,
+                    timestampMillis = orderedGroup.first().timestampMillis,
+                    xDp = currentX,
+                    nodes = colNodes
                 )
             )
         }
-        return result
+
+        return PositionedResult(nodes = allNodes, columns = columns)
+    }
+
+    private fun urgencyPriority(urgency: TaskUrgency): Int = when (urgency) {
+        TaskUrgency.OVERDUE -> 0
+        TaskUrgency.CRITICAL -> 1
+        TaskUrgency.IN_PROGRESS -> 2
+        TaskUrgency.SOON -> 3
+        TaskUrgency.UPCOMING -> 4
+        TaskUrgency.COMPLETED -> 5
     }
 
     private fun computeNowX(
-        positionedNodes: List<WaveNodeLayout>,
+        columns: List<TimeColumnLayout>,
         nowMillis: Long,
         halfWaveLength: Float,
         layoutMode: TimelineLayoutMode,
         timeScale: TimeScale
     ): Float {
-        if (positionedNodes.isEmpty()) return DEFAULT_START_OFFSET_DP
+        if (columns.isEmpty()) return DEFAULT_START_OFFSET_DP
 
-        val first = positionedNodes.first()
-        val last = positionedNodes.last()
+        val first = columns.first()
+        val last = columns.last()
+        val nowBucket = Math.floorDiv(nowMillis, MINUTE_BUCKET_MS)
+        val firstBucket = Math.floorDiv(first.timestampMillis, MINUTE_BUCKET_MS)
+        val lastBucket = Math.floorDiv(last.timestampMillis, MINUTE_BUCKET_MS)
 
-        if (nowMillis <= first.timestampMillis) {
+        if (nowBucket < firstBucket) {
             return when (layoutMode) {
                 TimelineLayoutMode.PEAK_TROUGH ->
-                    (first.xDp - halfWaveLength * 0.55f).coerceAtLeast(52f)
+                    (first.xDp - halfWaveLength * 0.52f).coerceAtLeast(52f)
                 TimelineLayoutMode.PROPORTIONAL -> {
                     val deltaHours = (first.timestampMillis - nowMillis).toDouble() / 3_600_000.0
                     (first.xDp - (deltaHours * timeScale.pixelsPerHourDp).toFloat())
@@ -384,25 +464,35 @@ object WaveLayoutEngine {
             }
         }
 
-        if (nowMillis >= last.timestampMillis) {
+        if (nowBucket > lastBucket) {
             return when (layoutMode) {
-                TimelineLayoutMode.PEAK_TROUGH -> last.xDp + halfWaveLength * 0.55f
+                TimelineLayoutMode.PEAK_TROUGH -> last.xDp + halfWaveLength * 0.52f
                 TimelineLayoutMode.PROPORTIONAL -> {
                     val deltaHours = (nowMillis - last.timestampMillis).toDouble() / 3_600_000.0
                     val extra = (deltaHours * timeScale.pixelsPerHourDp).toFloat()
-                        .coerceIn(40f, halfWaveLength * 1.4f)
+                        .coerceIn(38f, halfWaveLength * 1.35f)
                     last.xDp + extra
                 }
             }
         }
 
-        for (i in 0 until positionedNodes.lastIndex) {
-            val left = positionedNodes[i]
-            val right = positionedNodes[i + 1]
+        // Exact minute match with a column (including simultaneous columns!) -> tuck cleanly just past the node jewel
+        for (i in columns.indices) {
+            val col = columns[i]
+            if (Math.floorDiv(col.timestampMillis, MINUTE_BUCKET_MS) == nowBucket) {
+                val nextX = columns.getOrNull(i + 1)?.xDp
+                val maxStep = if (nextX != null) (nextX - col.xDp) * 0.24f else halfWaveLength * 0.26f
+                return col.xDp + maxStep.coerceIn(18f, 34f)
+            }
+        }
+
+        for (i in 0 until columns.lastIndex) {
+            val left = columns[i]
+            val right = columns[i + 1]
             if (nowMillis in left.timestampMillis..right.timestampMillis) {
                 val span = (right.timestampMillis - left.timestampMillis).coerceAtLeast(1L)
                 val fraction = ((nowMillis - left.timestampMillis).toFloat() / span.toFloat())
-                    .coerceIn(0.20f, 0.80f)
+                    .coerceIn(0.18f, 0.82f)
                 return left.xDp + fraction * (right.xDp - left.xDp)
             }
         }
@@ -416,11 +506,15 @@ object WaveLayoutEngine {
     ): List<WaveSpanArcLayout> {
         val grouped = positionedNodes.groupBy { it.taskWithDetails.task.id }
         val unsortedSpans = mutableListOf<WaveSpanArcLayout>()
+        val preferredSides = HashMap<Long, BridgeSide>()
 
         for ((taskId, nodes) in grouped) {
             val startNode = nodes.firstOrNull { it.nodeType == TimelineNodeType.START }
             val deadlineNode = nodes.firstOrNull { it.nodeType == TimelineNodeType.DEADLINE }
             if (startNode != null && deadlineNode != null) {
+                // Degenerate zero-span (same minute start & deadline) -> no connecting bridge needed
+                if (abs(deadlineNode.xDp - startNode.xDp) < 1f) continue
+
                 val task = startNode.taskWithDetails.task
                 val startMillis = task.startTimeMillis ?: continue
                 val deadlineMillis = task.deadlineMillis ?: continue
@@ -433,9 +527,28 @@ object WaveLayoutEngine {
                 )
 
                 val durationMs = (deadlineMillis - startMillis).coerceAtLeast(0L)
-                val slotDist = kotlin.math.abs(deadlineNode.slotIndex - startNode.slotIndex)
+                val colDist = abs(deadlineNode.columnIndex - startNode.columnIndex)
                 val isLongSpan = durationMs >= LONG_SPAN_DURATION_MS ||
-                    (durationMs >= LONG_SPAN_SECONDARY_DURATION_MS && slotDist >= LONG_SPAN_MIN_SLOT_DISTANCE)
+                    (durationMs >= LONG_SPAN_SECONDARY_DURATION_MS && colDist >= LONG_SPAN_MIN_SLOT_DISTANCE)
+
+                // If start or deadline sits inside a simultaneous twin/cluster column, prefer its own deck side
+                // so twin simultaneous tasks launch cleanly in opposite directions (upper vs lower) without crossing!
+                when {
+                    startNode.simultaneousGroupSize >= 2 -> {
+                        preferredSides[taskId] = if (startNode.wavePosition == WavePosition.PEAK) {
+                            BridgeSide.UPPER
+                        } else {
+                            BridgeSide.LOWER
+                        }
+                    }
+                    deadlineNode.simultaneousGroupSize >= 2 -> {
+                        preferredSides[taskId] = if (deadlineNode.wavePosition == WavePosition.PEAK) {
+                            BridgeSide.UPPER
+                        } else {
+                            BridgeSide.LOWER
+                        }
+                    }
+                }
 
                 unsortedSpans.add(
                     WaveSpanArcLayout(
@@ -451,20 +564,22 @@ object WaveLayoutEngine {
                         isDimmed = startNode.isDimmed && deadlineNode.isDimmed,
                         isCompleted = task.isCompleted,
                         isLongSpan = isLongSpan,
-                        slotDistance = slotDist
+                        slotDistance = colDist,
+                        startWavePosition = startNode.wavePosition,
+                        endWavePosition = deadlineNode.wavePosition
                     )
                 )
             }
         }
 
-        // Assign prime Star Bridge lanes ONLY to short/medium spans so multi-week tasks never crowd out daily bridges!
+        // Prime Star Bridge lanes ONLY for short/medium spans so multi-week tasks never crowd daily bridges
         val regularSpans = unsortedSpans.filter { !it.isLongSpan }
-            .sortedWith(compareBy<WaveSpanArcLayout>({ it.startXDp }, { it.endXDp }))
+            .sortedWith(compareBy<WaveSpanArcLayout>({ it.startXDp }, { it.endXDp }, { it.taskId }))
         val longSpans = unsortedSpans.filter { it.isLongSpan }
-            .sortedWith(compareBy<WaveSpanArcLayout>({ it.startXDp }, { it.endXDp }))
+            .sortedWith(compareBy<WaveSpanArcLayout>({ it.startXDp }, { it.endXDp }, { it.taskId }))
 
         val laneEndXs = mutableListOf<Float>()
-        val assignedRegular = regularSpans.map { span ->
+        val lanedRegular = regularSpans.map { span ->
             var assignedLane = -1
             for (lane in laneEndXs.indices) {
                 if (laneEndXs[lane] <= span.startXDp - 12f) {
@@ -480,15 +595,23 @@ object WaveLayoutEngine {
             span.copy(laneIndex = assignedLane)
         }
 
+        // Planar 2-Page Book Embedding + Bottom-Up Concentric Tiering -> eliminates Star Bridge crossings!
+        val planarRegular = StarBridgeGeometry.assignPlanarSidesAndTiers(
+            regularSpans = lanedRegular,
+            preferredSides = preferredSides
+        )
+
         val assignedLong = longSpans.mapIndexed { idx, span ->
-            span.copy(laneIndex = idx)
+            val prefSide = preferredSides[span.taskId]
+                ?: if (span.startWavePosition == WavePosition.PEAK) BridgeSide.UPPER else BridgeSide.LOWER
+            span.copy(laneIndex = idx, bridgeSide = prefSide)
         }
 
-        return assignedRegular + assignedLong
+        return planarRegular + assignedLong
     }
 
     private fun buildDayMarkers(
-        positionedNodes: List<WaveNodeLayout>,
+        columns: List<TimeColumnLayout>,
         nowMillis: Long,
         zoneId: ZoneId
     ): List<DayMarkerLayout> {
@@ -496,17 +619,17 @@ object WaveLayoutEngine {
         val markers = mutableListOf<DayMarkerLayout>()
         var lastDate: LocalDate? = null
 
-        for (node in positionedNodes) {
-            val nodeDate = Instant.ofEpochMilli(node.timestampMillis).atZone(zoneId).toLocalDate()
-            if (nodeDate != lastDate) {
+        for (col in columns) {
+            val colDate = Instant.ofEpochMilli(col.timestampMillis).atZone(zoneId).toLocalDate()
+            if (colDate != lastDate) {
                 markers.add(
                     DayMarkerLayout(
-                        xDp = node.xDp,
-                        label = UrgencyCalculator.formatDayBadge(nodeDate, today),
-                        isToday = nodeDate == today
+                        xDp = col.xDp,
+                        label = UrgencyCalculator.formatDayBadge(colDate, today),
+                        isToday = colDate == today
                     )
                 )
-                lastDate = nodeDate
+                lastDate = colDate
             }
         }
         return markers

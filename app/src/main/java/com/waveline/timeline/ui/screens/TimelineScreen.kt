@@ -1,18 +1,21 @@
 package com.waveline.timeline.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,6 +53,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +66,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +81,7 @@ import com.waveline.timeline.domain.model.TimelineOrientationMode
 import com.waveline.timeline.domain.model.UrgencyCalculator
 import com.waveline.timeline.domain.model.WaveCurveStyle
 import com.waveline.timeline.domain.model.WaveSpanArcLayout
+import com.waveline.timeline.ui.components.SimultaneousClusterSheet
 import com.waveline.timeline.ui.components.VerticalWaveTimelineView
 import com.waveline.timeline.ui.components.WaveTimelineView
 import com.waveline.timeline.ui.state.TimelineUiState
@@ -88,6 +96,7 @@ import java.util.Locale
 fun TimelineScreen(
     uiState: TimelineUiState,
     isDeviceLandscape: Boolean,
+    dismissPanelsSignal: Int,
     scrollToNowSignal: SharedFlow<Unit>,
     scrollToXSignal: SharedFlow<Float>,
     onSelectCategory: (Long?) -> Unit,
@@ -111,6 +120,23 @@ fun TimelineScreen(
 
     var showStylePicker by remember { mutableStateOf(false) }
     var showViewControls by remember { mutableStateOf(false) }
+    var activeClusterColIndex by remember { mutableStateOf<Int?>(null) }
+
+    val dismissPanels = {
+        showStylePicker = false
+        showViewControls = false
+    }
+
+    // Auto-retract open Curve Style / View panels when user interacts with bottom dock, FAB, etc.
+    LaunchedEffect(dismissPanelsSignal) {
+        if (dismissPanelsSignal > 0) {
+            dismissPanels()
+        }
+    }
+
+    BackHandler(enabled = showStylePicker || showViewControls) {
+        dismissPanels()
+    }
 
     val useVerticalTimeline = when (prefs.orientationMode) {
         TimelineOrientationMode.VERTICAL -> true
@@ -123,23 +149,26 @@ fun TimelineScreen(
         z.format(DateTimeFormatter.ofPattern("M/d", Locale.CHINA))
     }
 
+    val activeClusterColumn = remember(activeClusterColIndex, uiState.layout.timeColumns) {
+        val targetIdx = activeClusterColIndex ?: return@remember null
+        uiState.layout.timeColumns.firstOrNull { it.columnIndex == targetIdx && it.nodes.size >= 2 }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(waveColors.canvasBackgroundTop)
             .statusBarsPadding()
     ) {
-        // 1. Adaptive Top Bar:
-        //    - Landscape: merges Brand + Categories + Action Pills into ONE ultra-slim 42dp row -> maximum vertical wave height!
-        //    - Portrait: crisp 2-row Editorial Header + Borderless Category Rail!
+        // 1. Adaptive Top Bar (Steady height — floating dropdown panels below never cause layout jump!)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
                     horizontal = if (isDeviceLandscape) 10.dp else 16.dp,
-                    vertical = if (isDeviceLandscape) 4.dp else 6.dp
+                    vertical = if (isDeviceLandscape) 4.dp else 5.dp
                 ),
-            verticalArrangement = Arrangement.spacedBy(if (isDeviceLandscape) 4.dp else 6.dp)
+            verticalArrangement = Arrangement.spacedBy(if (isDeviceLandscape) 4.dp else 5.dp)
         ) {
             if (isDeviceLandscape) {
                 Row(
@@ -159,10 +188,17 @@ fun TimelineScreen(
                         TinyAlertBadge("紧急 ${uiState.stats.urgentCount}", waveColors.deadlineNodeColor)
                     }
 
-                    // Inline slim category strip right inside the single landscape header row!
                     Row(
                         modifier = Modifier
                             .weight(1f)
+                            .pointerInput(showStylePicker, showViewControls) {
+                                if (showStylePicker || showViewControls) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                        dismissPanels()
+                                    }
+                                }
+                            }
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -171,14 +207,20 @@ fun TimelineScreen(
                             selected = uiState.selectedCategoryId == null,
                             label = "全部",
                             dotColor = MaterialTheme.colorScheme.primary,
-                            onClick = { onSelectCategory(null) }
+                            onClick = {
+                                dismissPanels()
+                                onSelectCategory(null)
+                            }
                         )
                         uiState.categories.forEach { category ->
                             EditorialCategoryTab(
                                 selected = uiState.selectedCategoryId == category.id,
                                 label = category.name,
                                 dotColor = Color(category.colorHex),
-                                onClick = { onSelectCategory(category.id) }
+                                onClick = {
+                                    dismissPanels()
+                                    onSelectCategory(category.id)
+                                }
                             )
                         }
                     }
@@ -191,7 +233,10 @@ fun TimelineScreen(
                             showStylePicker = !showStylePicker
                             if (showStylePicker) showViewControls = false
                         },
-                        onScrollToNow = onScrollToNow,
+                        onScrollToNow = {
+                            dismissPanels()
+                            onScrollToNow()
+                        },
                         onToggleViewControls = {
                             showViewControls = !showViewControls
                             if (showViewControls) showStylePicker = false
@@ -199,7 +244,6 @@ fun TimelineScreen(
                     )
                 }
             } else {
-                // Portrait 2-row airy editorial header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -207,11 +251,18 @@ fun TimelineScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                enabled = showStylePicker || showViewControls,
+                                onClick = dismissPanels
+                            )
                     ) {
                         Text(
                             text = "曲流",
-                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp),
+                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
                             fontWeight = FontWeight.Black,
                             color = MaterialTheme.colorScheme.onBackground
                         )
@@ -237,7 +288,10 @@ fun TimelineScreen(
                             showStylePicker = !showStylePicker
                             if (showStylePicker) showViewControls = false
                         },
-                        onScrollToNow = onScrollToNow,
+                        onScrollToNow = {
+                            dismissPanels()
+                            onScrollToNow()
+                        },
                         onToggleViewControls = {
                             showViewControls = !showViewControls
                             if (showViewControls) showStylePicker = false
@@ -245,10 +299,18 @@ fun TimelineScreen(
                     )
                 }
 
-                // Portrait borderless category rail
+                // Portrait borderless category rail (auto-retract panels on touch/scroll/select)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .pointerInput(showStylePicker, showViewControls) {
+                            if (showStylePicker || showViewControls) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    dismissPanels()
+                                }
+                            }
+                        }
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -257,20 +319,29 @@ fun TimelineScreen(
                         selected = uiState.selectedCategoryId == null,
                         label = "全部",
                         dotColor = MaterialTheme.colorScheme.primary,
-                        onClick = { onSelectCategory(null) }
+                        onClick = {
+                            dismissPanels()
+                            onSelectCategory(null)
+                        }
                     )
                     uiState.categories.forEach { category ->
                         EditorialCategoryTab(
                             selected = uiState.selectedCategoryId == category.id,
                             label = category.name,
                             dotColor = Color(category.colorHex),
-                            onClick = { onSelectCategory(category.id) }
+                            onClick = {
+                                dismissPanels()
+                                onSelectCategory(category.id)
+                            }
                         )
                     }
                     if (uiState.selectedCategoryId != null) {
                         Spacer(modifier = Modifier.width(4.dp))
                         Surface(
-                            onClick = { onToggleIsolateCategory(!prefs.filterIsolateCategory) },
+                            onClick = {
+                                dismissPanels()
+                                onToggleIsolateCategory(!prefs.filterIsolateCategory)
+                            },
                             shape = RoundedCornerShape(999.dp),
                             color = MaterialTheme.colorScheme.secondaryContainer
                         ) {
@@ -296,32 +367,241 @@ fun TimelineScreen(
                     }
                 }
             }
+        }
 
-            // Expandable 5-Style Curve Gallery
-            AnimatedVisibility(
+        // 2. Main Stage Box: Floating Settings Panels live ABOVE the timeline without causing vertical reflow!
+        //    Touching, scrolling, pinching, or tapping ANYWHERE on the timeline immediately auto-retracts the panel
+        //    on PointerEventPass.Initial WITHOUT blocking or stealing the scroll/tap gesture!
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(showStylePicker, showViewControls) {
+                        if (showStylePicker || showViewControls) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                dismissPanels()
+                            }
+                        }
+                    }
+            ) {
+                // Sleek Single-Row Long-Horizon Capsule Strip (compact ~34dp height)
+                val activeLongSpans = remember(uiState.layout.spanArcs) {
+                    uiState.layout.spanArcs.filter { it.isLongSpan && !it.isCompleted }
+                }
+                AnimatedVisibility(visible = activeLongSpans.isNotEmpty() && !isDeviceLandscape) {
+                    LongSpanHorizonStrip(
+                        longSpans = activeLongSpans,
+                        nowMillis = uiState.nowMillis,
+                        focusedTaskId = uiState.focusedTaskId,
+                        onJumpStart = { arc ->
+                            dismissPanels()
+                            onJumpToNode(arc.startXDp, arc.taskId)
+                        },
+                        onJumpEnd = { arc ->
+                            dismissPanels()
+                            onJumpToNode(arc.endXDp, arc.taskId)
+                        },
+                        onOpenDetail = { id ->
+                            dismissPanels()
+                            onOpenTaskDetail(id)
+                        }
+                    )
+                }
+
+                // Focused task indicator banner
+                AnimatedVisibility(visible = uiState.focusedTaskId != null) {
+                    val focusedTitle = uiState.allTimelineTasks
+                        .firstOrNull { it.task.id == uiState.focusedTaskId }
+                        ?.task?.title
+                        ?: "已选事项"
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                dismissPanels()
+                                onClearFocusTask()
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "聚焦星桥：「$focusedTitle」 · 点击恢复全局",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "退出聚焦",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Kinetic Wave Stage
+                if (uiState.layout.nodes.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(64.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Waves,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (uiState.selectedCategoryId != null) {
+                                    "该分类下暂无显示的时间节点"
+                                } else {
+                                    "在波浪曲线上种下第一个节点"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "支持单独记录开始时间、单独记录截止 DDL，或同时设置起止时间自动生成彩色连接弧。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Button(
+                                onClick = {
+                                    dismissPanels()
+                                    onAddNewTask()
+                                },
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("记录时间节点")
+                            }
+                        }
+                    }
+                } else {
+                    AnimatedContent(
+                        targetState = useVerticalTimeline,
+                        transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(180)) },
+                        label = "timeline_axis_switch",
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) { vertical ->
+                        if (vertical) {
+                            VerticalWaveTimelineView(
+                                layout = uiState.layout,
+                                curveStyle = prefs.curveStyle,
+                                nowMillis = uiState.nowMillis,
+                                focusedTaskId = uiState.focusedTaskId,
+                                scrollToNowSignal = scrollToNowSignal,
+                                scrollToXSignal = scrollToXSignal,
+                                onNodeClick = onOpenTaskDetail,
+                                onNodeFocusToggle = onToggleFocusTask,
+                                onJumpToNode = onJumpToNode,
+                                onToggleComplete = onToggleTaskComplete,
+                                onOpenSimultaneousCluster = { col -> activeClusterColIndex = col.columnIndex },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            WaveTimelineView(
+                                layout = uiState.layout,
+                                curveStyle = prefs.curveStyle,
+                                nowMillis = uiState.nowMillis,
+                                focusedTaskId = uiState.focusedTaskId,
+                                scrollToNowSignal = scrollToNowSignal,
+                                scrollToXSignal = scrollToXSignal,
+                                onNodeClick = onOpenTaskDetail,
+                                onNodeFocusToggle = onToggleFocusTask,
+                                onJumpToNode = onJumpToNode,
+                                onToggleComplete = onToggleTaskComplete,
+                                onOpenSimultaneousCluster = { col -> activeClusterColIndex = col.columnIndex },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Floating Glass Overlay: 5-Style Curve Gallery (auto-retracts on ANY outside touch/scroll!)
+            androidx.compose.animation.AnimatedVisibility(
                 visible = showStylePicker,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
+                enter = slideInVertically(tween(200)) { -it / 3 } + fadeIn(tween(180)),
+                exit = slideOutVertically(tween(150)) { -it / 3 } + fadeOut(tween(130)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = if (isDeviceLandscape) 10.dp else 14.dp, vertical = 4.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = waveColors.cardSurface.copy(alpha = 0.96f),
+                    color = waveColors.cardSurface.copy(alpha = 0.97f),
                     contentColor = MaterialTheme.colorScheme.onSurface,
-                    border = BorderStroke(1.dp, waveColors.cardBorder),
-                    shadowElevation = 4.dp
+                    border = BorderStroke(1.dp, waveColors.cardBorder.copy(alpha = 0.90f)),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        Text(
-                            text = "切换曲线形态（双指捏合或点右下角可缩放曲线）",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "切换曲线形态（滑动下方时间线自动收起）",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "完成",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { dismissPanels() }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -340,26 +620,59 @@ fun TimelineScreen(
                 }
             }
 
-            // Expandable View Controls (Curve Orientation + Completed visibility + Rhythm/Proportional mode)
-            AnimatedVisibility(
+            // Floating Glass Overlay: View Controls (auto-retracts on ANY outside touch/scroll!)
+            androidx.compose.animation.AnimatedVisibility(
                 visible = showViewControls,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
+                enter = slideInVertically(tween(200)) { -it / 3 } + fadeIn(tween(180)),
+                exit = slideOutVertically(tween(150)) { -it / 3 } + fadeOut(tween(130)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = if (isDeviceLandscape) 10.dp else 14.dp, vertical = 4.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = waveColors.cardSurface.copy(alpha = 0.96f),
+                    color = waveColors.cardSurface.copy(alpha = 0.97f),
                     contentColor = MaterialTheme.colorScheme.onSurface,
-                    border = BorderStroke(1.dp, waveColors.cardBorder),
-                    shadowElevation = 4.dp
+                    border = BorderStroke(1.dp, waveColors.cardBorder.copy(alpha = 0.90f)),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        // Orientation Mode Selector: Auto (rotates with phone) / Vertical / Horizontal
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "视图设置（滑动下方时间线自动收起）",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "完成",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { dismissPanels() }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+
+                        // Orientation Mode Selector: Auto / Vertical / Horizontal
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -522,150 +835,19 @@ fun TimelineScreen(
                 }
             }
         }
+    }
 
-        // Dedicated Slim Long-Horizon Strip for multi-day/week tasks (never clogs daily Star Bridges!)
-        val activeLongSpans = remember(uiState.layout.spanArcs) {
-            uiState.layout.spanArcs.filter { it.isLongSpan && !it.isCompleted }
-        }
-        AnimatedVisibility(visible = activeLongSpans.isNotEmpty() && !isDeviceLandscape) {
-            LongSpanHorizonStrip(
-                longSpans = activeLongSpans,
-                nowMillis = uiState.nowMillis,
-                focusedTaskId = uiState.focusedTaskId,
-                onJumpStart = { arc -> onJumpToNode(arc.startXDp, arc.taskId) },
-                onJumpEnd = { arc -> onJumpToNode(arc.endXDp, arc.taskId) },
-                onOpenDetail = onOpenTaskDetail
-            )
-        }
-
-        // Focused task indicator banner
-        AnimatedVisibility(visible = uiState.focusedTaskId != null) {
-            val focusedTitle = uiState.allTimelineTasks
-                .firstOrNull { it.task.id == uiState.focusedTaskId }
-                ?.task?.title
-                ?: "已选事项"
-
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onClearFocusTask)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "聚焦弧线：「$focusedTitle」 · 点击恢复全局",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "退出聚焦",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-        }
-
-        // 2. Main Kinetic Wave Stage — seamlessly switches between Purpose-Built Vertical Curve & Horizontal Panoramic Wave!
-        if (uiState.layout.nodes.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 32.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(64.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Waves,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(32.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = if (uiState.selectedCategoryId != null) {
-                            "该分类下暂无显示的时间节点"
-                        } else {
-                            "在波浪曲线上种下第一个节点"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "支持单独记录开始时间、单独记录截止 DDL，或同时设置起止时间自动生成彩色连接弧。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Button(
-                        onClick = onAddNewTask,
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("记录时间节点")
-                    }
-                }
-            }
-        } else {
-            AnimatedContent(
-                targetState = useVerticalTimeline,
-                transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(180)) },
-                label = "timeline_axis_switch",
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) { vertical ->
-                if (vertical) {
-                    VerticalWaveTimelineView(
-                        layout = uiState.layout,
-                        curveStyle = prefs.curveStyle,
-                        nowMillis = uiState.nowMillis,
-                        focusedTaskId = uiState.focusedTaskId,
-                        scrollToNowSignal = scrollToNowSignal,
-                        scrollToXSignal = scrollToXSignal,
-                        onNodeClick = onOpenTaskDetail,
-                        onNodeFocusToggle = onToggleFocusTask,
-                        onJumpToNode = onJumpToNode,
-                        onToggleComplete = onToggleTaskComplete,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    WaveTimelineView(
-                        layout = uiState.layout,
-                        curveStyle = prefs.curveStyle,
-                        nowMillis = uiState.nowMillis,
-                        focusedTaskId = uiState.focusedTaskId,
-                        scrollToNowSignal = scrollToNowSignal,
-                        scrollToXSignal = scrollToXSignal,
-                        onNodeClick = onOpenTaskDetail,
-                        onNodeFocusToggle = onToggleFocusTask,
-                        onJumpToNode = onJumpToNode,
-                        onToggleComplete = onToggleTaskComplete,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
-        }
+    // Simultaneous Moment Sheet for viewing/managing 2+ events occurring at the exact same time
+    activeClusterColumn?.let { col ->
+        SimultaneousClusterSheet(
+            column = col,
+            nowMillis = uiState.nowMillis,
+            focusedTaskId = uiState.focusedTaskId,
+            onDismiss = { activeClusterColIndex = null },
+            onOpenTaskDetail = onOpenTaskDetail,
+            onFocusTask = onToggleFocusTask,
+            onToggleComplete = onToggleTaskComplete
+        )
     }
 }
 
@@ -689,7 +871,7 @@ private fun TopActionPillGroup(
             color = if (showStylePicker) waveColors.dockSurface else waveColors.cardSurface.copy(alpha = 0.88f),
             border = BorderStroke(
                 1.dp,
-                if (showStylePicker) waveColors.dockSurface else waveColors.cardBorder.copy(alpha = 0.8f)
+                if (showStylePicker) MaterialTheme.colorScheme.primary.copy(alpha = 0.75f) else waveColors.cardBorder.copy(alpha = 0.8f)
             )
         ) {
             Row(
@@ -741,7 +923,7 @@ private fun TopActionPillGroup(
             color = if (showViewControls) waveColors.dockSurface else waveColors.cardSurface.copy(alpha = 0.88f),
             border = BorderStroke(
                 1.dp,
-                if (showViewControls) waveColors.dockSurface else waveColors.cardBorder.copy(alpha = 0.8f)
+                if (showViewControls) MaterialTheme.colorScheme.primary.copy(alpha = 0.75f) else waveColors.cardBorder.copy(alpha = 0.8f)
             )
         ) {
             Row(
@@ -801,24 +983,24 @@ private fun CurveStylePreviewChip(
 
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(13.dp),
         color = if (selected) primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         border = BorderStroke(
-            width = if (selected) 1.6.dp else 1.dp,
+            width = if (selected) 1.5.dp else 1.dp,
             color = if (selected) primary else waveColors.cardBorder
         )
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
             modifier = Modifier
-                .width(84.dp)
-                .padding(horizontal = 8.dp, vertical = 8.dp)
+                .width(78.dp)
+                .padding(horizontal = 7.dp, vertical = 6.dp)
         ) {
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(20.dp)
+                    .height(18.dp)
             ) {
                 val midY = size.height * 0.5f
                 val amp = size.height * 0.36f
@@ -835,7 +1017,7 @@ private fun CurveStylePreviewChip(
                     brush = Brush.horizontalGradient(
                         listOf(waveColors.waveBaseStart, waveColors.waveBaseEnd)
                     ),
-                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
                 )
                 if (style == WaveCurveStyle.HORIZON_ARC) {
                     val arch = Path().apply {
@@ -845,13 +1027,13 @@ private fun CurveStylePreviewChip(
                     drawPath(
                         path = arch,
                         color = waveColors.startNodeColor,
-                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                        style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
                     )
                 }
             }
             Text(
                 text = style.displayName,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 color = if (selected) primary else MaterialTheme.colorScheme.onSurface
             )
@@ -892,11 +1074,11 @@ private fun EditorialCategoryTab(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.5.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(6.dp)
+                    .size(5.5.dp)
                     .clip(CircleShape)
                     .background(dotColor)
             )
@@ -910,6 +1092,9 @@ private fun EditorialCategoryTab(
     }
 }
 
+/**
+ * Sleek Single-Row Long-Horizon Capsule Strip (~34dp tall — saves +20dp vertical canvas height!)
+ */
 @Composable
 private fun LongSpanHorizonStrip(
     longSpans: List<WaveSpanArcLayout>,
@@ -924,13 +1109,13 @@ private fun LongSpanHorizonStrip(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 16.dp, vertical = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = "长周期",
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -947,82 +1132,75 @@ private fun LongSpanHorizonStrip(
 
             Surface(
                 onClick = { onOpenDetail(arc.taskId) },
-                shape = RoundedCornerShape(12.dp),
-                color = if (isFocused) catColor.copy(alpha = 0.16f) else waveColors.cardSurface.copy(alpha = 0.90f),
+                shape = RoundedCornerShape(999.dp),
+                color = if (isFocused) catColor.copy(alpha = 0.16f) else waveColors.cardSurface.copy(alpha = 0.88f),
                 border = BorderStroke(
-                    width = if (isFocused) 1.4.dp else 1.dp,
-                    color = if (isFocused) catColor else catColor.copy(alpha = 0.35f)
+                    width = if (isFocused) 1.3.dp else 0.85.dp,
+                    color = if (isFocused) catColor else catColor.copy(alpha = 0.34f)
                 )
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(6.dp)
+                            .size(5.dp)
                             .clip(CircleShape)
                             .background(catColor)
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Text(
-                                text = arc.taskWithDetails.task.title,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.width(88.dp)
-                            )
-                            Text(
-                                text = remainingLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 9.sp,
-                                    fontFamily = FontFamily.Monospace
-                                ),
-                                color = catColor
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { arc.progressFraction },
-                            color = catColor,
-                            trackColor = catColor.copy(alpha = 0.18f),
-                            modifier = Modifier
-                                .width(134.dp)
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                        )
-                    }
-
+                    Text(
+                        text = arc.taskWithDetails.task.title,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 78.dp)
+                    )
+                    LinearProgressIndicator(
+                        progress = { arc.progressFraction },
+                        color = catColor,
+                        trackColor = catColor.copy(alpha = 0.18f),
+                        modifier = Modifier
+                            .width(26.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                    )
+                    Text(
+                        text = remainingLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace
+                        ),
+                        color = catColor,
+                        maxLines = 1
+                    )
                     Surface(
                         onClick = { onJumpStart(arc) },
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(999.dp),
                         color = waveColors.startNodeColor.copy(alpha = 0.14f)
                     ) {
                         Text(
                             text = "起点",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
                             fontWeight = FontWeight.Bold,
                             color = waveColors.startNodeColor,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
                         )
                     }
                     Surface(
                         onClick = { onJumpEnd(arc) },
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(999.dp),
                         color = waveColors.deadlineNodeColor.copy(alpha = 0.14f)
                     ) {
                         Text(
                             text = "截止",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
                             fontWeight = FontWeight.Bold,
                             color = waveColors.deadlineNodeColor,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
                         )
                     }
                 }

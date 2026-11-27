@@ -133,6 +133,23 @@ object UrgencyCalculator {
         return formatCompactDuration(diff)
     }
 
+    /**
+     * Ultra-concise span duration for floating portal jump tags ("跨34天 →") so pills stay sleek and compact.
+     */
+    fun formatShortPortalDuration(startMillis: Long, deadlineMillis: Long): String {
+        val diff = (deadlineMillis - startMillis).coerceAtLeast(0L)
+        val totalMinutes = (diff / MINUTE_MS).coerceAtLeast(1L)
+        val days = totalMinutes / (24 * 60)
+        val hours = (totalMinutes % (24 * 60)) / 60
+        return when {
+            days >= 2 -> "${days}天"
+            days == 1L && hours > 0L -> "1天${hours}时"
+            days == 1L -> "1天"
+            hours > 0L -> "${hours}小时"
+            else -> "${totalMinutes}分"
+        }
+    }
+
     fun formatCompactDuration(durationMillis: Long): String {
         val totalMinutes = (durationMillis / MINUTE_MS).coerceAtLeast(0L)
         val days = totalMinutes / (24 * 60)
