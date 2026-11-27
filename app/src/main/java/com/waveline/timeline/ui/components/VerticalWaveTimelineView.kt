@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -250,16 +251,17 @@ fun VerticalWaveTimelineView(
             }
         }
 
-        // Sleeker, better-proportioned Vertical Cards + dynamic heights for Simultaneous Group cards!
+        // Sleeker, better-proportioned Vertical Cards scaled gently with fontScale + dynamic Simultaneous Group heights!
+        val fontScaleFactor = density.fontScale.coerceIn(1f, 1.28f)
         val isCompactCard = animatedZoom < 0.78f
         val singleCardHeightDp = when {
-            isCompactCard -> 64.dp
-            animatedZoom > 1.25f -> 84.dp
-            else -> 74.dp
+            isCompactCard -> (64f * fontScaleFactor).dp
+            animatedZoom > 1.25f -> (82f * fontScaleFactor).dp
+            else -> (72f * fontScaleFactor).dp
         }
-        val groupHeaderHeightDp = 24.dp
-        val groupRowHeightDp = if (isCompactCard) 38.dp else 43.dp
-        val groupFooterHeightDp = 22.dp
+        val groupHeaderHeightDp = (24f * fontScaleFactor).dp
+        val groupRowHeightDp = ((if (isCompactCard) 38f else 43f) * fontScaleFactor).dp
+        val groupFooterHeightDp = (22f * fontScaleFactor).dp
 
         fun columnCardHeightDp(col: TimeColumnLayout) = if (col.nodes.size <= 1) {
             singleCardHeightDp
@@ -348,9 +350,9 @@ fun VerticalWaveTimelineView(
         val totalHeightDp = with(density) { totalHeightPx.toDp() }
 
         // Balanced Left Cosmic Corridor (~32% width) + Sleek Right Card Column!
-        val spineCenterXPx = (viewportWidthPx * 0.30f).coerceIn(
-            with(density) { 98.dp.toPx() },
-            with(density) { 142.dp.toPx() }
+        val spineCenterXPx = (viewportWidthPx * 0.32f).coerceIn(
+            with(density) { 106.dp.toPx() },
+            with(density) { 146.dp.toPx() }
         )
         val waveAmplitudeXPx = (spineCenterXPx * 0.20f).coerceIn(
             with(density) { 11.dp.toPx() },
@@ -403,6 +405,20 @@ fun VerticalWaveTimelineView(
             .coerceIn(with(density) { 28.dp.toPx() }, with(density) { 86.dp.toPx() })
         val regularVLaneStepPx = with(density) { 7.dp.toPx() }
 
+        val vNodeObstacles = timeColumns.mapIndexed { idx, col ->
+            val ny = columnYsPx[idx]
+            val nx = evalWaveX(ny)
+            if (col.nodes.size >= 2) {
+                NodeObstacle(nx, ny, with(density) { 12.dp.toPx() }, with(density) { 15.dp.toPx() })
+            } else {
+                NodeObstacle(nx, ny, with(density) { 9.5.dp.toPx() }, with(density) { 9.5.dp.toPx() })
+            }
+        }
+        val vFilaments = timeColumns.mapIndexed { idx, _ ->
+            val ny = columnYsPx[idx]
+            HorizontalFilamentObstacle(ny, evalWaveX(ny), cardLeftEdgePx)
+        }
+
         val resolvedVBridges = StarBridgeGeometry.resolveVerticalRegularBridges(
             regularArcs = regularVSpans,
             startPoints = regularStartPts,
@@ -413,7 +429,9 @@ fun VerticalWaveTimelineView(
             maxArchWidthPx = maxLeftStarArchPx,
             minTierGapPx = with(density) { 14.dp.toPx() },
             baseShoulderPx = with(density) { 38.dp.toPx() },
-            minShoulderPx = with(density) { 14.dp.toPx() }
+            minShoulderPx = with(density) { 14.dp.toPx() },
+            intermediateNodes = vNodeObstacles,
+            densityScale = density.density
         )
 
         val longStartPts = HashMap<Long, GeoPoint>(longVSpans.size)
@@ -441,7 +459,9 @@ fun VerticalWaveTimelineView(
             baseTailLenPx = with(density) { (48f * animatedZoom.coerceIn(0.88f, 1.06f)).dp.toPx() },
             minTailLenPx = with(density) { 30.dp.toPx() },
             fadeTipPx = with(density) { 10.dp.toPx() },
-            evalWaveX = ::evalWaveX
+            evalWaveX = ::evalWaveX,
+            nodeObstacles = vNodeObstacles,
+            densityScale = density.density
         )
 
         val targetNowScrollPx = remember(nowYPx, viewportHeightPx, totalHeightPx) {
@@ -549,30 +569,41 @@ fun VerticalWaveTimelineView(
                                     }
                                 }
 
-                                val hitLong = resolvedVLongPortals.firstOrNull { p ->
-                                    val hitStart = tapOffset.y in p.sy..(p.sy + p.startTailLen + p.fadeTipPx) &&
-                                        abs(tapOffset.x - StarBridgeGeometry.evalQuarterArchVerticalPortalX(tapOffset.y, p.sy, p.sx, p.startLaneX, p.startTailLen, isStart = true)) <= 16.dp.toPx()
-                                    val hitEnd = tapOffset.y in (p.ey - p.endTailLen - p.fadeTipPx)..p.ey &&
-                                        abs(tapOffset.x - StarBridgeGeometry.evalQuarterArchVerticalPortalX(tapOffset.y, p.ey, p.ex, p.endLaneX, p.endTailLen, isStart = false)) <= 16.dp.toPx()
-                                    hitStart || hitEnd
-                                }
+                                val bridgeHitTol = 14.dp.toPx()
+                                val hitLong = resolvedVLongPortals
+                                    .mapNotNull { p ->
+                                        val startDist = if (tapOffset.y in p.sy..(p.sy + p.startTailLen + p.fadeTipPx)) {
+                                            abs(tapOffset.x - StarBridgeGeometry.evalQuarterArchVerticalPortalX(tapOffset.y, p.sy, p.sx, p.startLaneX, p.startTailLen, isStart = true))
+                                        } else Float.POSITIVE_INFINITY
+                                        val endDist = if (tapOffset.y in (p.ey - p.endTailLen - p.fadeTipPx)..p.ey) {
+                                            abs(tapOffset.x - StarBridgeGeometry.evalQuarterArchVerticalPortalX(tapOffset.y, p.ey, p.ex, p.endLaneX, p.endTailLen, isStart = false))
+                                        } else Float.POSITIVE_INFINITY
+                                        val d = min(startDist, endDist)
+                                        if (d <= bridgeHitTol) p to d else null
+                                    }
+                                    .minByOrNull { it.second }
+                                    ?.first
                                 if (hitLong != null) {
                                     onNodeFocusToggle(hitLong.arc.taskId)
                                     return@detectTapGestures
                                 }
 
-                                val hitRegular = resolvedVBridges.firstOrNull { bridge ->
-                                    if (tapOffset.y in (bridge.sy - 10f)..(bridge.ey + 10f)) {
-                                        val wx = StarBridgeGeometry.evalVerticalBridgeX(
-                                            bridge = bridge,
-                                            y = tapOffset.y,
-                                            horizonArchFactor = horizonArchFactor,
-                                            laneStepPx = regularVLaneStepPx,
-                                            baseWaveX = ::evalWaveX
-                                        )
-                                        abs(tapOffset.x - wx) <= 16.dp.toPx()
-                                    } else false
-                                }
+                                val hitRegular = resolvedVBridges
+                                    .mapNotNull { bridge ->
+                                        if (tapOffset.y in (bridge.sy - 10f)..(bridge.ey + 10f)) {
+                                            val wx = StarBridgeGeometry.evalVerticalBridgeX(
+                                                bridge = bridge,
+                                                y = tapOffset.y,
+                                                horizonArchFactor = horizonArchFactor,
+                                                laneStepPx = regularVLaneStepPx,
+                                                baseWaveX = ::evalWaveX
+                                            )
+                                            val d = abs(tapOffset.x - wx)
+                                            if (d <= bridgeHitTol) bridge to d else null
+                                        } else null
+                                    }
+                                    .minByOrNull { it.second }
+                                    ?.first
                                 if (hitRegular != null) {
                                     onNodeFocusToggle(hitRegular.arc.taskId)
                                 } else if (focusedTaskId != null) {
@@ -714,20 +745,6 @@ fun VerticalWaveTimelineView(
                 }
 
                 // 2. PIXEL-ACCURATE ZERO-OCCLUSION VERTICAL PILL LAYER
-                val vNodeObstacles = timeColumns.mapIndexed { idx, col ->
-                    val ny = columnYsPx[idx]
-                    val nx = evalWaveX(ny)
-                    if (col.nodes.size >= 2) {
-                        NodeObstacle(nx, ny, with(density) { 12.dp.toPx() }, with(density) { 15.dp.toPx() })
-                    } else {
-                        NodeObstacle(nx, ny, with(density) { 9.5.dp.toPx() }, with(density) { 9.5.dp.toPx() })
-                    }
-                }
-                val vFilaments = timeColumns.mapIndexed { idx, _ ->
-                    val ny = columnYsPx[idx]
-                    HorizontalFilamentObstacle(ny, evalWaveX(ny), cardLeftEdgePx)
-                }
-
                 val pillPadHPx = with(density) { 5.5.dp.toPx() }
                 val pillPadVPx = with(density) { 2.dp.toPx() }
                 val pillBorderExtraPx = with(density) { 2.dp.toPx() }
@@ -754,13 +771,134 @@ fun VerticalWaveTimelineView(
                     nodePadPx = with(density) { 6.5.dp.toPx() },
                     filamentPadYPx = with(density) { 5.5.dp.toPx() },
                     pillGapPx = with(density) { 4.5.dp.toPx() },
-                    evalWaveX = ::evalWaveX
+                    evalWaveX = ::evalWaveX,
+                    focusedLongPortalTaskId = focusedTaskId,
+                    densityScale = density.density
                 )
 
                 fun measureVPillPx(label: String): Pair<Float, Float> {
                     val m = textMeasurer.measure(label, microPillTextStyle)
                     return (m.size.width + pillPadHPx * 2f + pillBorderExtraPx) to
                         (m.size.height + pillPadVPx * 2f + pillBorderExtraPx)
+                }
+
+                // 2.0 PRIORITY ZERO-OCCLUSION NOW PILL — reserved FIRST so NO bridge, portal, card, day header, or micro-pill collides with it!
+                val nowTimeText = remember(nowMillis) {
+                    Instant.ofEpochMilli(nowMillis)
+                        .atZone(ZoneId.systemDefault())
+                        .format(DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA))
+                }
+                val nowFullLabel = "此刻 $nowTimeText"
+                val nowCompactLabel = nowTimeText
+                val nowMonoStyle = microPillTextStyle.copy(fontFamily = FontFamily.Monospace)
+                val nowFullMeasured = textMeasurer.measure(nowFullLabel, nowMonoStyle)
+                val nowFullW = nowFullMeasured.size.width + with(density) { 18.dp.toPx() }
+                val nowFullH = nowFullMeasured.size.height + with(density) { 6.dp.toPx() }
+                val nowCompactMeasured = textMeasurer.measure(nowCompactLabel, nowMonoStyle)
+                val nowCompactW = nowCompactMeasured.size.width + with(density) { 18.dp.toPx() }
+                val nowCompactH = nowCompactMeasured.size.height + with(density) { 6.dp.toPx() }
+                val nowHalfH = nowFullH * 0.5f
+                val nowRightGuardPx = with(density) { 5.dp.toPx() }
+                val nowRightLeftPx = (viewportWidthPx - nowFullW - cardRightMarginPx).coerceAtLeast(cardLeftEdgePx)
+
+                val nowHitsAnyCard = timeColumns.indices.any { idx ->
+                    val halfH = columnHeightsPx[idx] * 0.5f
+                    val top = columnYsPx[idx] - halfH - nowHalfH - nowRightGuardPx
+                    val bot = columnYsPx[idx] + halfH + nowHalfH + nowRightGuardPx
+                    nowYPx in top..bot
+                }
+                val nowHitsAnyDayHeader = flowResolution.dayHeaderYs.entries.any { (colIdx, headerCenterY) ->
+                    val headerHalfH = with(density) { 12.dp.toPx() }
+                    if (nowYPx !in (headerCenterY - headerHalfH - nowHalfH - nowRightGuardPx)..(headerCenterY + headerHalfH + nowHalfH + nowRightGuardPx)) {
+                        false
+                    } else {
+                        // Day headers sit at cardLeftEdgePx + beakWidth on the LEFT; only collide if horizontally overlapping right-aligned NOW pill!
+                        val dayText = dayLabelsByColIdx[colIdx]?.first ?: ""
+                        val dayW = textMeasurer.measure(dayText, microPillTextStyle).size.width + with(density) { 20.dp.toPx() }
+                        val dayRightX = cardLeftEdgePx + with(density) { V_BEAK_WIDTH_DP.toPx() } + dayW
+                        dayRightX + with(density) { 8.dp.toPx() } > nowRightLeftPx
+                    }
+                }
+
+                fun tryPlaceNowInLeftSky(widthPx: Float, heightPx: Float): GeoPoint? {
+                    val hw = widthPx * 0.5f
+                    val minCx = vMinLeftPx + hw + 1f
+                    val maxCx = (nowX - with(density) { 14.dp.toPx() } - hw).coerceAtLeast(minCx)
+                    val xSteps = listOf(
+                        minCx,
+                        maxCx,
+                        (minCx + maxCx) * 0.5f,
+                        minCx + (maxCx - minCx) * 0.25f,
+                        minCx + (maxCx - minCx) * 0.75f
+                    )
+                    val cands = buildList {
+                        for (dyDp in listOf(0f, -18f, 18f, -34f, 34f, -52f, 52f, -72f, 72f)) {
+                            val cy = nowYPx + with(density) { dyDp.dp.toPx() }
+                            for (cx in xSteps) add(GeoPoint(cx, cy))
+                        }
+                    }
+                    return vPlacer.tryPlace(
+                        candidates = cands,
+                        widthPx = widthPx,
+                        heightPx = heightPx,
+                        anchor = GeoPoint(minCx, nowYPx),
+                        avoidNowLine = false,
+                        allowNowLineFallback = true
+                    )
+                }
+
+                data class PlacedNowBadge(val center: GeoPoint, val label: String, val w: Float, val h: Float)
+
+                val placedNowBadge: PlacedNowBadge? = if (!nowHitsAnyCard && !nowHitsAnyDayHeader) {
+                    PlacedNowBadge(
+                        center = GeoPoint(nowRightLeftPx + nowFullW * 0.5f, nowYPx.coerceAtLeast(nowHalfH + 4f)),
+                        label = nowFullLabel,
+                        w = nowFullW,
+                        h = nowFullH
+                    )
+                } else {
+                    tryPlaceNowInLeftSky(nowFullW, nowFullH)?.let {
+                        PlacedNowBadge(it, nowFullLabel, nowFullW, nowFullH)
+                    } ?: tryPlaceNowInLeftSky(nowCompactW, nowCompactH)?.let {
+                        PlacedNowBadge(it, nowCompactLabel, nowCompactW, nowCompactH)
+                    }
+                }
+
+                if (placedNowBadge != null) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = waveColors.nowBeaconColor,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    x = (placedNowBadge.center.x - placedNowBadge.w * 0.5f).roundToInt(),
+                                    y = (placedNowBadge.center.y - placedNowBadge.h * 0.5f).roundToInt().coerceAtLeast(4)
+                                )
+                            }
+                            .size(with(density) { placedNowBadge.w.toDp() }, with(density) { placedNowBadge.h.toDp() })
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(4.5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White)
+                            )
+                            Spacer(modifier = Modifier.width(3.5.dp))
+                            Text(
+                                text = placedNowBadge.label,
+                                style = nowMonoStyle,
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
 
                 // 2A. Regular Vertical Bridge Duration Micro-Tags
@@ -927,69 +1065,7 @@ fun VerticalWaveTimelineView(
                     }
                 }
 
-                // 4. Non-Blocking NOW Pill — NEVER overlaps any right-hand task card!
-                val nowTimeText = remember(nowMillis) {
-                    Instant.ofEpochMilli(nowMillis)
-                        .atZone(ZoneId.systemDefault())
-                        .format(DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA))
-                }
-                val nowLabel = "此刻 $nowTimeText"
-                val nowMeasured = textMeasurer.measure(
-                    nowLabel,
-                    microPillTextStyle.copy(fontFamily = FontFamily.Monospace)
-                )
-                val nowPillW = nowMeasured.size.width + with(density) { 20.dp.toPx() }
-                val nowPillH = nowMeasured.size.height + with(density) { 6.dp.toPx() }
-                val nowHitsAnyCard = timeColumns.indices.any { idx ->
-                    val halfH = columnHeightsPx[idx] * 0.5f
-                    val top = columnYsPx[idx] - halfH - with(density) { 6.dp.toPx() }
-                    val bot = columnYsPx[idx] + halfH + with(density) { 6.dp.toPx() }
-                    nowYPx in top..bot
-                }
-                val nowPillLeftPx = if (!nowHitsAnyCard) {
-                    (viewportWidthPx - nowPillW - cardRightMarginPx).coerceAtLeast(cardLeftEdgePx)
-                } else {
-                    // Safely tucked inside the left sky corridor cleanly away from right-hand cards!
-                    with(density) { 6.dp.toPx() }
-                }
-                val nowPillTopPx = if (!nowHitsAnyCard) {
-                    (nowYPx - nowPillH * 0.5f).coerceAtLeast(4f)
-                } else {
-                    // Gently step just above or below NOW radar dot so it stays clear of the node jewel too
-                    val shifted = nowYPx - nowPillH - with(density) { 6.dp.toPx() }
-                    shifted.coerceAtLeast(4f)
-                }
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = waveColors.nowBeaconColor,
-                    shadowElevation = 2.dp,
-                    modifier = Modifier
-                        .offset { IntOffset(nowPillLeftPx.roundToInt(), nowPillTopPx.roundToInt()) }
-                        .size(with(density) { nowPillW.toDp() }, with(density) { nowPillH.toDp() })
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(4.5.dp)
-                                .clip(CircleShape)
-                                .background(Color.White)
-                        )
-                        Spacer(modifier = Modifier.width(3.5.dp))
-                        Text(
-                            text = nowLabel,
-                            style = microPillTextStyle.copy(fontFamily = FontFamily.Monospace),
-                            color = Color.White,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-
-                // 5. Sleek Right-Column Cards: Single Cards AND Unified Simultaneous Moment Group Cards!
+                // 4. Sleek Right-Column Cards: Single Cards AND Unified Simultaneous Moment Group Cards!
                 timeColumns.forEachIndexed { idx, col ->
                     val cy = columnYsPx[idx]
                     val chDp = columnCardHeightDp(col)
@@ -1581,7 +1657,7 @@ private fun VerticalSimultaneousGroupCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(20.dp),
+                    .heightIn(min = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {

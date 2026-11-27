@@ -57,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -120,12 +121,14 @@ fun TimelineScreen(
 
     var showStylePicker by remember { mutableStateOf(false) }
     var showViewControls by remember { mutableStateOf(false) }
-    var activeClusterColIndex by remember { mutableStateOf<Int?>(null) }
+    var activeClusterMinuteBucket by remember { mutableStateOf<Long?>(null) }
 
     val dismissPanels = {
         showStylePicker = false
         showViewControls = false
     }
+    val hasOpenPanel by rememberUpdatedState(showStylePicker || showViewControls)
+    val latestDismissPanels by rememberUpdatedState(dismissPanels)
 
     // Auto-retract open Curve Style / View panels when user interacts with bottom dock, FAB, etc.
     LaunchedEffect(dismissPanelsSignal) {
@@ -149,9 +152,16 @@ fun TimelineScreen(
         z.format(DateTimeFormatter.ofPattern("M/d", Locale.CHINA))
     }
 
-    val activeClusterColumn = remember(activeClusterColIndex, uiState.layout.timeColumns) {
-        val targetIdx = activeClusterColIndex ?: return@remember null
-        uiState.layout.timeColumns.firstOrNull { it.columnIndex == targetIdx && it.nodes.size >= 2 }
+    val activeClusterColumn = remember(activeClusterMinuteBucket, uiState.layout.timeColumns) {
+        val targetBucket = activeClusterMinuteBucket ?: return@remember null
+        uiState.layout.timeColumns.firstOrNull {
+            Math.floorDiv(it.timestampMillis, 60_000L) == targetBucket && it.nodes.size >= 2
+        }
+    }
+    LaunchedEffect(activeClusterColumn) {
+        if (activeClusterMinuteBucket != null && activeClusterColumn == null) {
+            activeClusterMinuteBucket = null
+        }
     }
 
     Column(
@@ -176,27 +186,36 @@ fun TimelineScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "曲流",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Black,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    if (uiState.stats.overdueCount > 0) {
-                        TinyAlertBadge("逾期 ${uiState.stats.overdueCount}", waveColors.overdueColor)
-                    } else if (uiState.stats.urgentCount > 0) {
-                        TinyAlertBadge("紧急 ${uiState.stats.urgentCount}", waveColors.deadlineNodeColor)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                if (hasOpenPanel) latestDismissPanels()
+                            }
+                        }
+                    ) {
+                        Text(
+                            text = "曲流",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Black,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        if (uiState.stats.overdueCount > 0) {
+                            TinyAlertBadge("逾期 ${uiState.stats.overdueCount}", waveColors.overdueColor)
+                        } else if (uiState.stats.urgentCount > 0) {
+                            TinyAlertBadge("紧急 ${uiState.stats.urgentCount}", waveColors.deadlineNodeColor)
+                        }
                     }
 
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .pointerInput(showStylePicker, showViewControls) {
-                                if (showStylePicker || showViewControls) {
-                                    awaitEachGesture {
-                                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                        dismissPanels()
-                                    }
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    if (hasOpenPanel) latestDismissPanels()
                                 }
                             }
                             .horizontalScroll(rememberScrollState()),
@@ -253,12 +272,13 @@ fun TimelineScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                enabled = showStylePicker || showViewControls,
-                                onClick = dismissPanels
-                            )
+                            .weight(1f)
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    if (hasOpenPanel) latestDismissPanels()
+                                }
+                            }
                     ) {
                         Text(
                             text = "曲流",
@@ -303,12 +323,10 @@ fun TimelineScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .pointerInput(showStylePicker, showViewControls) {
-                            if (showStylePicker || showViewControls) {
-                                awaitEachGesture {
-                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                    dismissPanels()
-                                }
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                if (hasOpenPanel) latestDismissPanels()
                             }
                         }
                         .horizontalScroll(rememberScrollState()),
@@ -380,12 +398,10 @@ fun TimelineScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(showStylePicker, showViewControls) {
-                        if (showStylePicker || showViewControls) {
-                            awaitEachGesture {
-                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                dismissPanels()
-                            }
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            if (hasOpenPanel) latestDismissPanels()
                         }
                     }
             ) {
@@ -528,7 +544,9 @@ fun TimelineScreen(
                                 onNodeFocusToggle = onToggleFocusTask,
                                 onJumpToNode = onJumpToNode,
                                 onToggleComplete = onToggleTaskComplete,
-                                onOpenSimultaneousCluster = { col -> activeClusterColIndex = col.columnIndex },
+                                onOpenSimultaneousCluster = { col ->
+                                    activeClusterMinuteBucket = Math.floorDiv(col.timestampMillis, 60_000L)
+                                },
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
@@ -543,7 +561,9 @@ fun TimelineScreen(
                                 onNodeFocusToggle = onToggleFocusTask,
                                 onJumpToNode = onJumpToNode,
                                 onToggleComplete = onToggleTaskComplete,
-                                onOpenSimultaneousCluster = { col -> activeClusterColIndex = col.columnIndex },
+                                onOpenSimultaneousCluster = { col ->
+                                    activeClusterMinuteBucket = Math.floorDiv(col.timestampMillis, 60_000L)
+                                },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -843,7 +863,7 @@ fun TimelineScreen(
             column = col,
             nowMillis = uiState.nowMillis,
             focusedTaskId = uiState.focusedTaskId,
-            onDismiss = { activeClusterColIndex = null },
+            onDismiss = { activeClusterMinuteBucket = null },
             onOpenTaskDetail = onOpenTaskDetail,
             onFocusTask = onToggleFocusTask,
             onToggleComplete = onToggleTaskComplete

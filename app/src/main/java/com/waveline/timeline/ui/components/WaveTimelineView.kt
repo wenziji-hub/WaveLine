@@ -77,7 +77,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -278,11 +280,27 @@ fun WaveTimelineView(
         )
         val totalWidthDp = with(density) { totalWidthPx.toDp() }
 
-        // --- Refined v5.0.0 Proportional Vertical Budget ---
-        // Slim, crisp precision task cards (66dp portrait / 52dp compact landscape) liberate +50dp for
-        // concentric Star Bridges and zero-occlusion micro-tags while keeping cards optically balanced!
+        // --- Refined v5.0.1 Proportional Vertical Budget ---
+        // Pre-measure Top Ruler NOW pill so topRulerHeightDp NEVER clips even at large fontScale (1.3x)!
+        val nowTimeText = remember(nowMillis) {
+            Instant.ofEpochMilli(nowMillis)
+                .atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA))
+        }
+        val nowPillText = "此刻 $nowTimeText"
+        val nowMeasured = textMeasurer.measure(
+            nowPillText,
+            rulerPillTextStyle.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+        )
+        val nowPillW = nowMeasured.size.width + with(density) { 26.dp.toPx() }
+        val nowPillH = nowMeasured.size.height + with(density) { 6.dp.toPx() }
+
+        // Slim, crisp precision task cards (64dp portrait / 50-60dp compact landscape) scaled gently with fontScale
+        // liberate +52dp for concentric Star Bridges and zero-occlusion micro-tags while staying 100% legible!
         val isCompactLandscape = viewportHeightDp < 360.dp
-        val topRulerHeightDp = if (isCompactLandscape) 22.dp else 28.dp
+        val fontScaleFactor = density.fontScale.coerceIn(1f, 1.28f)
+        val measuredRulerMinDp = with(density) { (nowPillH + 6.dp.toPx()).toDp() }
+        val topRulerHeightDp = maxOf(if (isCompactLandscape) 24.dp else 28.dp, measuredRulerMinDp)
         val bottomMarginDp = if (isCompactLandscape) 6.dp else 8.dp
         val beakHeightDp = if (isCompactLandscape) 5.dp else 6.5.dp
         val dockNeckDp = if (isCompactLandscape) 8.dp else 11.dp
@@ -290,11 +308,17 @@ fun WaveTimelineView(
         val usableForCardsAndWave = (viewportHeightDp - topRulerHeightDp - bottomMarginDp - dockNeckDp * 2 - beakHeightDp * 2)
             .coerceAtLeast(140.dp)
         val cardBodyHeightDp = when {
-            isCompactLandscape -> (usableForCardsAndWave * 0.27f).coerceIn(50.dp, 58.dp)
-            viewportHeightDp >= 480.dp -> 66.dp
-            else -> (usableForCardsAndWave * 0.29f).coerceIn(56.dp, 64.dp)
+            isCompactLandscape -> (usableForCardsAndWave * 0.28f).coerceIn(
+                (50f * fontScaleFactor).dp,
+                (62f * fontScaleFactor).dp
+            )
+            viewportHeightDp >= 480.dp -> (64f * fontScaleFactor).dp
+            else -> (usableForCardsAndWave * 0.29f).coerceIn(
+                (56f * fontScaleFactor).dp,
+                (66f * fontScaleFactor).dp
+            )
         }
-        val cardWidthDp = ((if (isCompactLandscape) 132f else 142f) * animatedZoom.coerceIn(0.78f, 1.12f)).dp
+        val cardWidthDp = ((if (isCompactLandscape) 130f else 140f) * animatedZoom.coerceIn(0.88f, 1.12f)).dp
 
         val topRulerHeightPx = with(density) { topRulerHeightDp.toPx() }
         val bottomMarginPx = with(density) { bottomMarginDp.toPx() }
@@ -357,18 +381,26 @@ fun WaveTimelineView(
             return waveAnchoredTip + (deckAnchoredTip - waveAnchoredTip) * horizonArchFactor
         }
 
-        // Twin-node vertical pole offset inside simultaneous capsules
-        val twinPoleOffsetPx = with(density) { 8.dp.toPx() }
+        // Twin/cluster capsule dimensions — 3+ simultaneous items embed their count cleanly inside the capsule waist!
+        val twinPoleOffset2Px = with(density) { 8.dp.toPx() }
+        val twinPoleOffset3PlusPx = with(density) { 11.5.dp.toPx() }
         val singleNodeRadiusPx = with(density) { 9.5.dp.toPx() }
         val capsuleHalfWPx = with(density) { 9.5.dp.toPx() }
-        val capsuleHalfHPx = with(density) { 15.5.dp.toPx() }
+        val capsuleHalfH2Px = with(density) { 15.5.dp.toPx() }
+        val capsuleHalfH3PlusPx = with(density) { 19.5.dp.toPx() }
+
+        fun twinPoleOffsetFor(groupSize: Int): Float =
+            if (groupSize >= 3) twinPoleOffset3PlusPx else twinPoleOffset2Px
+
+        fun capsuleHalfHFor(groupSize: Int): Float =
+            if (groupSize >= 3) capsuleHalfH3PlusPx else capsuleHalfH2Px
 
         // Exact visual obstacle box for each time column (single jewel vs vertical twin/cluster capsule)
         val nodeObstacles = timeColumns.map { col ->
             val nx = mapNodeX(col.xDp)
             val ny = evalWaveY(nx)
             if (col.nodes.size >= 2) {
-                NodeObstacle(nx, ny, capsuleHalfWPx, capsuleHalfHPx)
+                NodeObstacle(nx, ny, capsuleHalfWPx, capsuleHalfHFor(col.nodes.size))
             } else {
                 NodeObstacle(nx, ny, singleNodeRadiusPx, singleNodeRadiusPx)
             }
@@ -390,22 +422,25 @@ fun WaveTimelineView(
             val ex = mapNodeX(arc.endXDp)
             val baseSy = evalWaveY(sx)
             val baseEy = evalWaveY(ex)
-            val sideOffset = if (arc.bridgeSide == BridgeSide.UPPER) -twinPoleOffsetPx else twinPoleOffsetPx
-            val sy = if ((sn?.simultaneousGroupSize ?: 1) >= 2) baseSy + sideOffset else baseSy
-            val ey = if ((dn?.simultaneousGroupSize ?: 1) >= 2) baseEy + sideOffset else baseEy
+            val sideSign = if (arc.bridgeSide == BridgeSide.UPPER) -1f else 1f
+            val snSize = sn?.simultaneousGroupSize ?: 1
+            val dnSize = dn?.simultaneousGroupSize ?: 1
+            val sy = if (snSize >= 2) baseSy + sideSign * twinPoleOffsetFor(snSize) else baseSy
+            val ey = if (dnSize >= 2) baseEy + sideSign * twinPoleOffsetFor(dnSize) else baseEy
             regularStartPts[arc.taskId] = GeoPoint(sx, sy)
             regularEndPts[arc.taskId] = GeoPoint(ex, ey)
         }
 
         val spineMaxExcursionPx = amplitudePx * (0.16f * horizonArchFactor + 1f * (1f - horizonArchFactor))
-        val availableBridgeSkyPx = (min(centerYPx - upperDeckBeakY, lowerDeckBeakY - centerYPx) - spineMaxExcursionPx - with(density) { 22.dp.toPx() })
+        val skyDeckBufferDp = if (isCompactLandscape) 14.dp else 20.dp
+        val availableBridgeSkyPx = (min(centerYPx - upperDeckBeakY, lowerDeckBeakY - centerYPx) - spineMaxExcursionPx - with(density) { skyDeckBufferDp.toPx() })
             .coerceAtLeast(with(density) { 22.dp.toPx() })
         val minBridgeArchPx = with(density) { (if (isCompactLandscape) 16.dp else 24.dp).toPx() }
             .coerceAtMost(availableBridgeSkyPx * 0.65f)
         val minTierGapPx = with(density) { (if (isCompactLandscape) 11.dp else 15.dp).toPx() }
         val regularLaneStepPx = with(density) { 7.5.dp.toPx() }
 
-        // Resolve planar concentric non-crossing Star Bridges!
+        // Resolve planar concentric non-crossing Star Bridges (density-aware & node-safe)!
         val resolvedRegularBridges = StarBridgeGeometry.resolveHorizontalRegularBridges(
             regularArcs = regularSpanArcs,
             startPoints = regularStartPts,
@@ -417,10 +452,11 @@ fun WaveTimelineView(
             minTierGapPx = minTierGapPx,
             baseShoulderPx = with(density) { 42.dp.toPx() },
             minShoulderPx = with(density) { 14.dp.toPx() },
-            intermediateNodes = nodeObstacles
+            intermediateNodes = nodeObstacles,
+            densityScale = density.density
         )
 
-        // Resolve zero-crossing concise quarter-arch Long-Span Portals!
+        // Resolve zero-crossing concise quarter-arch Long-Span Portals (32 lanes, density-aware)!
         val longStartPts = HashMap<Long, GeoPoint>(longSpanArcs.size)
         val longEndPts = HashMap<Long, GeoPoint>(longSpanArcs.size)
         for (arc in longSpanArcs) {
@@ -430,11 +466,13 @@ fun WaveTimelineView(
             val ex = mapNodeX(arc.endXDp)
             val baseSy = evalWaveY(sx)
             val baseEy = evalWaveY(ex)
-            val sy = if ((sn?.simultaneousGroupSize ?: 1) >= 2) {
-                baseSy + if (sn?.wavePosition == WavePosition.PEAK) -twinPoleOffsetPx else twinPoleOffsetPx
+            val snSize = sn?.simultaneousGroupSize ?: 1
+            val dnSize = dn?.simultaneousGroupSize ?: 1
+            val sy = if (snSize >= 2) {
+                baseSy + (if (sn?.wavePosition == WavePosition.PEAK) -1f else 1f) * twinPoleOffsetFor(snSize)
             } else baseSy
-            val ey = if ((dn?.simultaneousGroupSize ?: 1) >= 2) {
-                baseEy + if (dn?.wavePosition == WavePosition.PEAK) -twinPoleOffsetPx else twinPoleOffsetPx
+            val ey = if (dnSize >= 2) {
+                baseEy + (if (dn?.wavePosition == WavePosition.PEAK) -1f else 1f) * twinPoleOffsetFor(dnSize)
             } else baseEy
             longStartPts[arc.taskId] = GeoPoint(sx, sy)
             longEndPts[arc.taskId] = GeoPoint(ex, ey)
@@ -456,7 +494,8 @@ fun WaveTimelineView(
             minTailLenPx = with(density) { 32.dp.toPx() },
             fadeTipPx = with(density) { 11.dp.toPx() },
             nodeObstacles = nodeObstacles,
-            evalWaveY = ::evalWaveY
+            evalWaveY = ::evalWaveY,
+            densityScale = density.density
         )
 
         // Separate Upper & Lower Deck front cards (deckRank == 0) + resolve strictly non-overlapping X positions!
@@ -486,7 +525,7 @@ fun WaveTimelineView(
             maxLeftPx = maxCardLeftPx
         )
 
-        // Exact vertical dock tethers for every rendered card (aligned to exact card beak tip!)
+        // Exact dock tethers (straight OR cubic Bezier S-curve) aligned to exact card beak tips!
         fun evalCardBeakX(nx: Float, cardLeftPx: Float): Float {
             val frac = ((nx - cardLeftPx) / cardWidthPx).coerceIn(0.18f, 0.82f)
             return cardLeftPx + cardWidthPx * frac
@@ -497,17 +536,17 @@ fun WaveTimelineView(
                 val nx = mapNodeX(node.xDp)
                 val ny = evalWaveY(nx)
                 val beakX = evalCardBeakX(nx, upperCardLefts[idx])
-                val poleY = if (node.simultaneousGroupSize >= 2) ny - twinPoleOffsetPx else ny
+                val poleY = if (node.simultaneousGroupSize >= 2) ny - twinPoleOffsetFor(node.simultaneousGroupSize) else ny
                 val beakY = evalCardBeakTipY(ny, isPeak = true)
-                add(VerticalTetherObstacle((nx + beakX) * 0.5f, min(beakY, poleY), max(beakY, poleY)))
+                add(VerticalTetherObstacle(beakX = beakX, beakY = beakY, nodeX = nx, nodeY = poleY))
             }
             lowerFrontNodes.forEachIndexed { idx, node ->
                 val nx = mapNodeX(node.xDp)
                 val ny = evalWaveY(nx)
                 val beakX = evalCardBeakX(nx, lowerCardLefts[idx])
-                val poleY = if (node.simultaneousGroupSize >= 2) ny + twinPoleOffsetPx else ny
+                val poleY = if (node.simultaneousGroupSize >= 2) ny + twinPoleOffsetFor(node.simultaneousGroupSize) else ny
                 val beakY = evalCardBeakTipY(ny, isPeak = false)
-                add(VerticalTetherObstacle((nx + beakX) * 0.5f, min(beakY, poleY), max(beakY, poleY)))
+                add(VerticalTetherObstacle(beakX = beakX, beakY = beakY, nodeX = nx, nodeY = poleY))
             }
         }
 
@@ -616,30 +655,41 @@ fun WaveTimelineView(
                                     }
                                 }
 
-                                val hitLong = resolvedLongPortals.firstOrNull { p ->
-                                    val hitStart = tapOffset.x in p.sx..(p.sx + p.startTailLen + p.fadeTipPx) &&
-                                        abs(tapOffset.y - StarBridgeGeometry.evalQuarterArchPortalY(tapOffset.x, p.sx, p.sy, p.startLaneY, p.startTailLen, isStart = true)) <= 16.dp.toPx()
-                                    val hitEnd = tapOffset.x in (p.ex - p.endTailLen - p.fadeTipPx)..p.ex &&
-                                        abs(tapOffset.y - StarBridgeGeometry.evalQuarterArchPortalY(tapOffset.x, p.ex, p.ey, p.endLaneY, p.endTailLen, isStart = false)) <= 16.dp.toPx()
-                                    hitStart || hitEnd
-                                }
+                                val bridgeHitTolPx = 14.dp.toPx()
+                                val hitLong = resolvedLongPortals
+                                    .mapNotNull { p ->
+                                        val startDist = if (tapOffset.x in p.sx..(p.sx + p.startTailLen + p.fadeTipPx)) {
+                                            abs(tapOffset.y - StarBridgeGeometry.evalQuarterArchPortalY(tapOffset.x, p.sx, p.sy, p.startLaneY, p.startTailLen, isStart = true))
+                                        } else Float.POSITIVE_INFINITY
+                                        val endDist = if (tapOffset.x in (p.ex - p.endTailLen - p.fadeTipPx)..p.ex) {
+                                            abs(tapOffset.y - StarBridgeGeometry.evalQuarterArchPortalY(tapOffset.x, p.ex, p.ey, p.endLaneY, p.endTailLen, isStart = false))
+                                        } else Float.POSITIVE_INFINITY
+                                        val d = min(startDist, endDist)
+                                        if (d <= bridgeHitTolPx) p to d else null
+                                    }
+                                    .minByOrNull { it.second }
+                                    ?.first
                                 if (hitLong != null) {
                                     onNodeFocusToggle(hitLong.arc.taskId)
                                     return@detectTapGestures
                                 }
 
-                                val hitRegular = resolvedRegularBridges.firstOrNull { bridge ->
-                                    if (tapOffset.x in (bridge.sx - 10f)..(bridge.ex + 10f)) {
-                                        val wy = StarBridgeGeometry.evalHorizontalBridgeY(
-                                            bridge = bridge,
-                                            x = tapOffset.x,
-                                            horizonArchFactor = horizonArchFactor,
-                                            laneStepPx = regularLaneStepPx,
-                                            baseWaveY = ::evalWaveY
-                                        )
-                                        abs(tapOffset.y - wy) <= 16.dp.toPx()
-                                    } else false
-                                }
+                                val hitRegular = resolvedRegularBridges
+                                    .mapNotNull { bridge ->
+                                        if (tapOffset.x in (bridge.sx - 10f)..(bridge.ex + 10f)) {
+                                            val wy = StarBridgeGeometry.evalHorizontalBridgeY(
+                                                bridge = bridge,
+                                                x = tapOffset.x,
+                                                horizonArchFactor = horizonArchFactor,
+                                                laneStepPx = regularLaneStepPx,
+                                                baseWaveY = ::evalWaveY
+                                            )
+                                            val d = abs(tapOffset.y - wy)
+                                            if (d <= bridgeHitTolPx) bridge to d else null
+                                        } else null
+                                    }
+                                    .minByOrNull { it.second }
+                                    ?.first
                                 if (hitRegular != null) {
                                     onNodeFocusToggle(hitRegular.arc.taskId)
                                 } else if (focusedTaskId != null) {
@@ -719,7 +769,11 @@ fun WaveTimelineView(
                             else -> 0.78f
                         }
                         val beakTipY = evalCardBeakTipY(ny, isPeak)
-                        val poleOffset = if (node.simultaneousGroupSize >= 2) twinPoleOffsetPx + 6.dp.toPx() else 9.dp.toPx()
+                        val poleOffset = if (node.simultaneousGroupSize >= 2) {
+                            twinPoleOffsetFor(node.simultaneousGroupSize) + 6.dp.toPx()
+                        } else {
+                            9.dp.toPx()
+                        }
                         val nodeEdgeY = if (isPeak) ny - poleOffset else ny + poleOffset
                         val validDir = (isPeak && beakTipY < nodeEdgeY) || (!isPeak && beakTipY > nodeEdgeY)
                         if (validDir) {
@@ -834,49 +888,18 @@ fun WaveTimelineView(
                                 waveColors = waveColors
                             )
                         } else {
+                            val colSize = col.nodes.size
                             drawSimultaneousTwinCapsule(
                                 column = col,
                                 center = Offset(nx, ny),
-                                twinPoleOffsetPx = twinPoleOffsetPx,
+                                twinPoleOffsetPx = twinPoleOffsetFor(colSize),
                                 capsuleHalfWPx = capsuleHalfWPx,
-                                capsuleHalfHPx = capsuleHalfHPx,
+                                capsuleHalfHPx = capsuleHalfHFor(colSize),
                                 focusedTaskId = focusedTaskId,
                                 pulseProgress = pulseProgress,
-                                waveColors = waveColors
-                            )
-                        }
-                    }
-                }
-
-                // 1B. Crisp "×N" micro-counter pill ONLY for 3+ simultaneous cluster columns
-                timeColumns.filter { it.nodes.size >= 3 }.forEach { col ->
-                    val nx = mapNodeX(col.xDp)
-                    val ny = evalWaveY(nx)
-                    val badgeLabel = "×${col.nodes.size}"
-                    val measured = textMeasurer.measure(badgeLabel, microPillTextStyle)
-                    val bw = measured.size.width + with(density) { 8.dp.toPx() }
-                    val bh = measured.size.height + with(density) { 3.dp.toPx() }
-                    Surface(
-                        onClick = { onOpenSimultaneousCluster(col) },
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        shadowElevation = 2.dp,
-                        modifier = Modifier
-                            .offset {
-                                IntOffset(
-                                    x = (nx + capsuleHalfWPx - 2f).roundToInt(),
-                                    y = (ny - bh * 0.5f).roundToInt()
-                                )
-                            }
-                            .size(with(density) { bw.toDp() }, with(density) { bh.toDp() })
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = badgeLabel,
-                                style = microPillTextStyle,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                maxLines = 1,
-                                softWrap = false
+                                waveColors = waveColors,
+                                textMeasurer = textMeasurer,
+                                countTextStyle = microPillTextStyle
                             )
                         }
                     }
@@ -908,7 +931,9 @@ fun WaveTimelineView(
                     tetherPadXPx = with(density) { 7.dp.toPx() },
                     tetherPadYPx = with(density) { 4.dp.toPx() },
                     pillGapPx = with(density) { 5.dp.toPx() },
-                    evalWaveY = ::evalWaveY
+                    evalWaveY = ::evalWaveY,
+                    focusedLongPortalTaskId = focusedTaskId,
+                    densityScale = density.density
                 )
 
                 val upperBayY = upperDeckBeakY + with(density) { 15.dp.toPx() }
@@ -920,7 +945,7 @@ fun WaveTimelineView(
                         (m.size.height + pillPadVPx * 2f + pillBorderExtraPx)
                 }
 
-                // 2A. Regular Rainbow Bridge Duration Micro-Tags — centered cleanly ABOVE or BELOW its own bridge crown!
+                // 2A. Regular Rainbow Bridge Duration Micro-Tags — strictly on THAT bridge's own side near its crown!
                 resolvedRegularBridges.forEach { bridge ->
                     val arc = bridge.arc
                     val isTaskFocused = focusedTaskId == arc.taskId
@@ -939,10 +964,12 @@ fun WaveTimelineView(
                         bridge, midX, horizonArchFactor, regularLaneStepPx, ::evalWaveY
                     )
                     val preferOuterDir = if (bridge.side == BridgeSide.UPPER) -1f else 1f
+                    val spineGuardPx = halfH + with(density) { 7.dp.toPx() }
 
                     val candidates = buildList {
                         for (t in listOf(0.50f, 0.44f, 0.56f, 0.38f, 0.62f, 0.30f, 0.70f)) {
                             val cx = bridge.sx + (bridge.ex - bridge.sx) * t
+                            val spineAtCx = evalWaveY(cx)
                             var minY = Float.POSITIVE_INFINITY
                             var maxY = Float.NEGATIVE_INFINITY
                             for (k in 0..6) {
@@ -957,14 +984,19 @@ fun WaveTimelineView(
                                 val gap = halfH + with(density) { gapDp.dp.toPx() }
                                 if (preferOuterDir < 0f) {
                                     add(GeoPoint(cx, minY - gap)) // Outside upper crown first!
-                                    add(GeoPoint(cx, maxY + gap)) // Inside belly second
+                                    val innerY = maxY + gap
+                                    if (innerY < spineAtCx - spineGuardPx) {
+                                        add(GeoPoint(cx, innerY)) // Inside upper arch belly (never cross spine!)
+                                    }
                                 } else {
                                     add(GeoPoint(cx, maxY + gap)) // Outside lower belly first!
-                                    add(GeoPoint(cx, minY - gap)) // Inside crown second
+                                    val innerY = minY - gap
+                                    if (innerY > spineAtCx + spineGuardPx) {
+                                        add(GeoPoint(cx, innerY)) // Inside lower arch belly (never cross spine!)
+                                    }
                                 }
                             }
                             add(GeoPoint(cx, if (preferOuterDir < 0f) upperBayY else lowerBayY))
-                            add(GeoPoint(cx, if (preferOuterDir < 0f) lowerBayY else upperBayY))
                         }
                     }
 
@@ -989,7 +1021,7 @@ fun WaveTimelineView(
                     )
                 }
 
-                // 2B. Long-Span Portal Jump Micro-Tags ("跨34天 →" & "← 起点") — compact & hugging their own time node!
+                // 2B. Long-Span Portal Jump Micro-Tags ("跨34天 →" & "← 起点") — compact & hugging their own portal side!
                 resolvedLongPortals.forEach { portal ->
                     val arc = portal.arc
                     val isTaskFocused = focusedTaskId == arc.taskId
@@ -998,6 +1030,8 @@ fun WaveTimelineView(
                     val startMillis = arc.taskWithDetails.task.startTimeMillis ?: return@forEach
                     val deadlineMillis = arc.taskWithDetails.task.deadlineMillis ?: return@forEach
                     val catColor = Color(arc.categoryColorHex)
+                    val startNode = nodesByTaskAndType[arc.taskId to TimelineNodeType.START]
+                    val endNode = nodesByTaskAndType[arc.taskId to TimelineNodeType.DEADLINE]
 
                     // Start outgoing jump chip ("跨34天 →")
                     val startLabel = "跨${UrgencyCalculator.formatShortPortalDuration(startMillis, deadlineMillis)} →"
@@ -1006,16 +1040,30 @@ fun WaveTimelineView(
                     val startTetherClearX = startHalfW + with(density) { 9.dp.toPx() }
                     val sideGap = startH * 0.5f + with(density) { 9.dp.toPx() }
                     val startTipX = portal.sx + portal.startTailLen + portal.fadeTipPx
-                    val startYs = listOf(
-                        portal.startLaneY - sideGap,
-                        portal.startLaneY + sideGap,
-                        upperBayY,
-                        lowerBayY,
-                        portal.sy - with(density) { 24.dp.toPx() },
-                        portal.sy + with(density) { 24.dp.toPx() },
-                        centerYPx - with(density) { 20.dp.toPx() },
-                        centerYPx + with(density) { 20.dp.toPx() }
-                    )
+                    val startIsUpper = portal.startLaneY < evalWaveY(portal.sx)
+                    val startSimultaneous = (startNode?.simultaneousGroupSize ?: 1) >= 2
+                    val startSameSideYs = if (startIsUpper) {
+                        listOf(
+                            portal.startLaneY - sideGap,
+                            portal.startLaneY + sideGap,
+                            upperBayY,
+                            portal.sy - with(density) { 24.dp.toPx() },
+                            centerYPx - with(density) { 22.dp.toPx() }
+                        )
+                    } else {
+                        listOf(
+                            portal.startLaneY + sideGap,
+                            portal.startLaneY - sideGap,
+                            lowerBayY,
+                            portal.sy + with(density) { 24.dp.toPx() },
+                            centerYPx + with(density) { 22.dp.toPx() }
+                        )
+                    }
+                    val startYs = if (startSimultaneous) {
+                        startSameSideYs
+                    } else {
+                        startSameSideYs + listOf(if (startIsUpper) lowerBayY else upperBayY)
+                    }
                     val startCandidates = buildList {
                         for (extraDp in listOf(0f, 8f, 18f, 30f)) {
                             val cx = portal.sx + startTetherClearX + with(density) { extraDp.dp.toPx() }
@@ -1055,16 +1103,30 @@ fun WaveTimelineView(
                     val endTetherClearX = endHalfW + with(density) { 9.dp.toPx() }
                     val endSideGap = endH * 0.5f + with(density) { 9.dp.toPx() }
                     val endTipX = portal.ex - portal.endTailLen - portal.fadeTipPx
-                    val endYs = listOf(
-                        portal.endLaneY - endSideGap,
-                        portal.endLaneY + endSideGap,
-                        upperBayY,
-                        lowerBayY,
-                        portal.ey - with(density) { 24.dp.toPx() },
-                        portal.ey + with(density) { 24.dp.toPx() },
-                        centerYPx - with(density) { 20.dp.toPx() },
-                        centerYPx + with(density) { 20.dp.toPx() }
-                    )
+                    val endIsUpper = portal.endLaneY < evalWaveY(portal.ex)
+                    val endSimultaneous = (endNode?.simultaneousGroupSize ?: 1) >= 2
+                    val endSameSideYs = if (endIsUpper) {
+                        listOf(
+                            portal.endLaneY - endSideGap,
+                            portal.endLaneY + endSideGap,
+                            upperBayY,
+                            portal.ey - with(density) { 24.dp.toPx() },
+                            centerYPx - with(density) { 22.dp.toPx() }
+                        )
+                    } else {
+                        listOf(
+                            portal.endLaneY + endSideGap,
+                            portal.endLaneY - endSideGap,
+                            lowerBayY,
+                            portal.ey + with(density) { 24.dp.toPx() },
+                            centerYPx + with(density) { 22.dp.toPx() }
+                        )
+                    }
+                    val endYs = if (endSimultaneous) {
+                        endSameSideYs
+                    } else {
+                        endSameSideYs + listOf(if (endIsUpper) lowerBayY else upperBayY)
+                    }
                     val endCandidates = buildList {
                         for (extraDp in listOf(0f, 8f, 18f, 30f)) {
                             val cx = portal.ex - endTetherClearX - with(density) { extraDp.dp.toPx() }
@@ -1097,7 +1159,7 @@ fun WaveTimelineView(
                         )
                     }
 
-                    // Focused long-span checkpoints placed strictly with zero occlusion
+                    // Focused long-span checkpoints placed strictly with zero occlusion (never on focusedLaneY!)
                     if (isTaskFocused) {
                         val stepPx = with(density) { 380.dp.toPx() }
                         val minEdgePx = with(density) { 170.dp.toPx() }
@@ -1108,12 +1170,12 @@ fun WaveTimelineView(
                             val pos = pillPlacer.tryPlace(
                                 candidates = listOf(
                                     GeoPoint(cursorX, portal.focusedLaneY + chkH * 0.5f + with(density) { 8.dp.toPx() }),
-                                    GeoPoint(cursorX, lowerBayY),
-                                    GeoPoint(cursorX, upperBayY)
+                                    GeoPoint(cursorX, portal.focusedLaneY + chkH * 0.5f + with(density) { 16.dp.toPx() }),
+                                    GeoPoint(cursorX, lowerBayY)
                                 ),
                                 widthPx = chkW,
                                 heightPx = chkH,
-                                anchor = GeoPoint(cursorX, portal.focusedLaneY),
+                                anchor = GeoPoint(cursorX, portal.focusedLaneY + chkH * 0.5f + with(density) { 8.dp.toPx() }),
                                 allowNowLineFallback = true
                             )
                             if (pos != null) {
@@ -1137,19 +1199,6 @@ fun WaveTimelineView(
                 // 3. Dedicated Top Ruler Rail — Exact Measured Non-Overlapping NOW Pill + Date Pills!
                 val placedRulerSpans = mutableListOf<Pair<Float, Float>>()
                 val rulerGapPx = with(density) { 8.dp.toPx() }
-
-                val nowTimeText = remember(nowMillis) {
-                    Instant.ofEpochMilli(nowMillis)
-                        .atZone(ZoneId.systemDefault())
-                        .format(DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA))
-                }
-                val nowPillText = "此刻 $nowTimeText"
-                val nowMeasured = textMeasurer.measure(
-                    nowPillText,
-                    rulerPillTextStyle.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                )
-                val nowPillW = nowMeasured.size.width + with(density) { 26.dp.toPx() }
-                val nowPillH = nowMeasured.size.height + with(density) { 6.dp.toPx() }
                 val nowLeftPx = (nowXPx - nowPillW * 0.5f).coerceIn(8f, (totalWidthPx - nowPillW - 8f).coerceAtLeast(8f))
                 placedRulerSpans.add(nowLeftPx to (nowLeftPx + nowPillW))
 
@@ -1663,7 +1712,9 @@ private fun DrawScope.drawSimultaneousTwinCapsule(
     capsuleHalfHPx: Float,
     focusedTaskId: Long?,
     pulseProgress: Float,
-    waveColors: WaveLineExtraColors
+    waveColors: WaveLineExtraColors,
+    textMeasurer: TextMeasurer,
+    countTextStyle: TextStyle
 ) {
     val allDimmed = column.nodes.all { it.isDimmed }
     val anyFocused = focusedTaskId != null && column.nodes.any { it.taskWithDetails.task.id == focusedTaskId }
@@ -1691,13 +1742,35 @@ private fun DrawScope.drawSimultaneousTwinCapsule(
         cornerRadius = CornerRadius(capsuleHalfWPx, capsuleHalfWPx),
         style = Stroke(width = (if (anyFocused) 1.5.dp else 1.1.dp).toPx())
     )
-    // Subtle synchronous link line connecting upper & lower poles inside the capsule
-    drawLine(
-        color = waveColors.subtleGuideLine.copy(alpha = 0.55f * alpha),
-        start = Offset(center.x, center.y - twinPoleOffsetPx),
-        end = Offset(center.x, center.y + twinPoleOffsetPx),
-        strokeWidth = 1.1.dp.toPx()
-    )
+    if (column.nodes.size >= 3) {
+        // Embed crisp numeric count right inside the capsule waist — ZERO external floating box occlusion!
+        val countLabel = "${column.nodes.size}"
+        val measured = textMeasurer.measure(
+            text = countLabel,
+            style = countTextStyle.copy(
+                fontSize = 8.sp,
+                lineHeight = 9.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Black,
+                color = waveColors.waveBaseStart.copy(alpha = alpha)
+            )
+        )
+        drawText(
+            textLayoutResult = measured,
+            topLeft = Offset(
+                x = center.x - measured.size.width * 0.5f,
+                y = center.y - measured.size.height * 0.5f
+            )
+        )
+    } else {
+        // Subtle synchronous link line connecting upper & lower poles inside the twin capsule
+        drawLine(
+            color = waveColors.subtleGuideLine.copy(alpha = 0.55f * alpha),
+            start = Offset(center.x, center.y - twinPoleOffsetPx),
+            end = Offset(center.x, center.y + twinPoleOffsetPx),
+            strokeWidth = 1.1.dp.toPx()
+        )
+    }
 
     val upperNode = column.nodes.firstOrNull { it.wavePosition == WavePosition.PEAK && it.deckRank == 0 }
         ?: column.nodes.first()
@@ -2126,7 +2199,8 @@ private fun SleekWaveNodeCard(
                         ),
                         fontWeight = FontWeight.Bold,
                         color = typeAccent,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Text(
                         text = node.nodeType.shortLabel,
@@ -2135,9 +2209,11 @@ private fun SleekWaveNodeCard(
                         ),
                         color = typeAccent.copy(alpha = 0.78f),
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Clip
                     )
-                    if (node.isPaired) {
+                    if (node.isPaired && !(isCompact && extraStackedCount > 0)) {
                         Icon(
                             imageVector = Icons.Rounded.Link,
                             contentDescription = "起止相连",

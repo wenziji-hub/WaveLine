@@ -29,10 +29,10 @@ object WaveLayoutEngine {
     const val DEFAULT_START_OFFSET_DP = 136f
     const val DEFAULT_END_PADDING_DP = 176f
     const val PEAK_TROUGH_HALF_WAVE_DP = 156f
-    const val SIMULTANEOUS_PEAK_TROUGH_GAP_DP = 216f
+    const val SIMULTANEOUS_PEAK_TROUGH_GAP_DP = 228f
     const val PROPORTIONAL_HALF_WAVE_DP = 152f
     private const val MIN_PROPORTIONAL_ADJACENT_GAP_DP = 120f
-    private const val MIN_SIMULTANEOUS_PROPORTIONAL_GAP_DP = 208f
+    private const val MIN_SIMULTANEOUS_PROPORTIONAL_GAP_DP = 224f
     private const val MAX_PROPORTIONAL_ADJACENT_GAP_DP = 380f
     private const val LONG_SPAN_DURATION_MS = 72L * 3_600_000L // 3 days+
     private const val LONG_SPAN_SECONDARY_DURATION_MS = 24L * 3_600_000L // 1 day+ if spanning 6+ columns

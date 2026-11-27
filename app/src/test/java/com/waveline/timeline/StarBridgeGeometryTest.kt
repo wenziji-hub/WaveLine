@@ -177,9 +177,9 @@ class StarBridgeGeometryTest {
             val focusedNode = middleCol.nodes.first { it.taskWithDetails.task.id == 6L }
             assertEquals("Focused simultaneous task must promote to front card (deckRank 0)", 0, focusedNode.deckRank)
 
-            // Test card horizontal non-overlap at 58% min zoom, 100%, and 185% max zoom!
+            // Test card horizontal non-overlap at 58% min zoom, 100%, and 185% max zoom (140dp * [0.88..1.12])!
             for (zoom in listOf(0.58f, 1.0f, 1.85f)) {
-                val cardW = 142f * zoom.coerceIn(0.78f, 1.12f)
+                val cardW = 140f * zoom.coerceIn(0.88f, 1.12f)
                 val minGap = 8f
                 fun mapX(xDp: Float) = layout.startOffsetDp + (xDp - layout.startOffsetDp) * zoom
                 val totalW = max(900f, layout.timeColumns.maxOf { mapX(it.xDp) } + 184f)
@@ -672,5 +672,427 @@ class StarBridgeGeometryTest {
         assertEquals("1天5时", UrgencyCalculator.formatShortPortalDuration(0L, dayMs + 5 * hourMs))
         assertEquals("18小时", UrgencyCalculator.formatShortPortalDuration(0L, 18 * hourMs))
         assertEquals("45分", UrgencyCalculator.formatShortPortalDuration(0L, 45 * minMs))
+    }
+
+    @Test
+    fun highDensity3x_portalSharingNodeWithRegularBridge_neverCrossesBridgeOrWave() {
+        val d = 3.0f // Real 1080p phone pixel density!
+        val tasks = listOf(
+            TaskWithDetails(TimelineTaskEntity(1L, "外层短桥", categoryId = 1L, startTimeMillis = baseNow - 90 * minMs, deadlineMillis = baseNow + 150 * minMs), workCat),
+            TaskWithDetails(TimelineTaskEntity(2L, "同刻短桥", categoryId = 2L, startTimeMillis = baseNow, deadlineMillis = baseNow + 90 * minMs), studyCat),
+            TaskWithDetails(TimelineTaskEntity(3L, "同刻长周期A", categoryId = 1L, startTimeMillis = baseNow, deadlineMillis = baseNow + 34 * dayMs), workCat),
+            TaskWithDetails(TimelineTaskEntity(4L, "同刻长周期B", categoryId = 3L, startTimeMillis = baseNow, deadlineMillis = baseNow + 44 * dayMs), healthCat)
+        )
+        val layout = WaveLayoutEngine.buildLayout(
+            tasks = tasks,
+            nowMillis = baseNow + 10 * minMs,
+            layoutMode = TimelineLayoutMode.PEAK_TROUGH,
+            timeScale = TimeScale.DAY,
+            selectedCategoryId = null,
+            isolateCategory = false,
+            showCompleted = true
+        )
+        val colXsPx = layout.timeColumns.map { it.xDp * d }
+        val centerY = 300f * d
+        val amp = 28f * d
+        val upperBeakY = centerY - 105f * d
+        val lowerBeakY = centerY + 105f * d
+        val evalWave: (Float) -> Float = { x ->
+            val u = WaveLayoutEngine.wavePhaseU(x, colXsPx, layout.startOffsetDp * d, layout.halfWaveLengthDp * d)
+            WaveLayoutEngine.morphedWaveYForPhase(u, centerY, amp, WaveCurveStyle.HORIZON_ARC, WaveCurveStyle.HORIZON_ARC, 1f)
+        }
+        val nodesByKey = layout.nodes.associateBy { it.taskWithDetails.task.id to it.nodeType }
+        val nodeObstacles = layout.timeColumns.map { col ->
+            val nx = col.xDp * d
+            val ny = evalWave(nx)
+            val h = if (col.nodes.size >= 3) 19.5f * d else if (col.nodes.size == 2) 15.5f * d else 9.5f * d
+            NodeObstacle(nx, ny, 9.5f * d, h)
+        }
+
+        val regularArcs = layout.spanArcs.filter { !it.isLongSpan }
+        val longArcs = layout.spanArcs.filter { it.isLongSpan }
+        assertEquals(2, regularArcs.size)
+        assertEquals(2, longArcs.size)
+
+        val regStarts = regularArcs.associate { arc ->
+            val sn = nodesByKey[arc.taskId to TimelineNodeType.START]!!
+            val pole = if (sn.simultaneousGroupSize >= 3) 11.5f * d else 8f * d
+            val sx = arc.startXDp * d
+            val sy = evalWave(sx) + if (sn.simultaneousGroupSize >= 2) (if (arc.bridgeSide == BridgeSide.UPPER) -pole else pole) else 0f
+            arc.taskId to GeoPoint(sx, sy)
+        }
+        val regEnds = regularArcs.associate { arc ->
+            val dn = nodesByKey[arc.taskId to TimelineNodeType.DEADLINE]!!
+            val pole = if (dn.simultaneousGroupSize >= 3) 11.5f * d else 8f * d
+            val ex = arc.endXDp * d
+            val ey = evalWave(ex) + if (dn.simultaneousGroupSize >= 2) (if (arc.bridgeSide == BridgeSide.UPPER) -pole else pole) else 0f
+            arc.taskId to GeoPoint(ex, ey)
+        }
+        val bridges = StarBridgeGeometry.resolveHorizontalRegularBridges(
+            regularArcs = regularArcs,
+            startPoints = regStarts,
+            endPoints = regEnds,
+            centerYPx = centerY,
+            spineMaxExcursionPx = amp * 0.16f,
+            minArchHeightPx = 24f * d,
+            maxArchHeightPx = 78f * d,
+            minTierGapPx = 15f * d,
+            baseShoulderPx = 42f * d,
+            minShoulderPx = 14f * d,
+            intermediateNodes = nodeObstacles,
+            densityScale = d
+        )
+
+        val longStarts = longArcs.associate { arc ->
+            val sn = nodesByKey[arc.taskId to TimelineNodeType.START]!!
+            val pole = if (sn.simultaneousGroupSize >= 3) 11.5f * d else 8f * d
+            val sx = arc.startXDp * d
+            val sy = evalWave(sx) + if (sn.simultaneousGroupSize >= 2) (if (sn.wavePosition == WavePosition.PEAK) -pole else pole) else 0f
+            arc.taskId to GeoPoint(sx, sy)
+        }
+        val longEnds = longArcs.associate { arc ->
+            val dn = nodesByKey[arc.taskId to TimelineNodeType.DEADLINE]!!
+            val ex = arc.endXDp * d
+            arc.taskId to GeoPoint(ex, evalWave(ex))
+        }
+        val portals = StarBridgeGeometry.resolveHorizontalLongPortals(
+            longArcs = longArcs,
+            startPoints = longStarts,
+            endPoints = longEnds,
+            sortedColumnXs = colXsPx,
+            regularBridges = bridges,
+            horizonArchFactor = 1f,
+            regularLaneStepPx = 7.5f * d,
+            upperSafeTopY = upperBeakY + 12f * d,
+            lowerSafeBottomY = lowerBeakY - 12f * d,
+            waveClearPx = 13f * d,
+            bridgeAvoidPx = 9f * d,
+            baseTailLenPx = 52f * d,
+            minTailLenPx = 32f * d,
+            fadeTipPx = 11f * d,
+            nodeObstacles = nodeObstacles,
+            evalWaveY = evalWave,
+            densityScale = d
+        )
+
+        // Exhaustively audit EVERY portal at 3.0x density: zero crossings with wave spine OR regular bridges!
+        for (p in portals) {
+            var prevWaveSign: Float? = null
+            var x = p.sx + 16f * d
+            while (x <= p.sx + p.startTailLen + p.fadeTipPx) {
+                val py = StarBridgeGeometry.evalQuarterArchPortalY(x, p.sx, p.sy, p.startLaneY, p.startTailLen, isStart = true)
+                val wDiff = py - evalWave(x)
+                if (prevWaveSign != null) {
+                    assertTrue("3x Portal ${p.arc.taskId} crossed wave spine at x=$x", prevWaveSign * wDiff > 0f)
+                }
+                prevWaveSign = wDiff
+                x += 3f
+            }
+            for (reg in bridges) {
+                val o0 = max(p.sx + 16f * d, reg.sx)
+                val o1 = min(p.sx + p.startTailLen + p.fadeTipPx, reg.ex)
+                if (o1 <= o0) continue
+                var prevRegSign: Float? = null
+                var bx = o0
+                while (bx <= o1) {
+                    val py = StarBridgeGeometry.evalQuarterArchPortalY(bx, p.sx, p.sy, p.startLaneY, p.startTailLen, isStart = true)
+                    val ry = StarBridgeGeometry.evalHorizontalBridgeY(reg, bx, 1f, 7.5f * d, evalWave)
+                    val diff = py - ry
+                    if (prevRegSign != null) {
+                        assertTrue(
+                            "3x Portal ${p.arc.taskId} crossed regular bridge ${reg.arc.taskId} at x=$bx (py=$py, ry=$ry)",
+                            prevRegSign * diff > 0f
+                        )
+                    }
+                    prevRegSign = diff
+                    bx += 3f
+                }
+            }
+        }
+    }
+
+    @Test
+    fun highDensity3x_compressedFourTierConcentricBridges_neverCrossAndClearIntermediateCapsule() {
+        val d = 3.0f
+        val dummy = TaskWithDetails(TimelineTaskEntity(1L, "t", startTimeMillis = baseNow, deadlineMillis = baseNow + hourMs), workCat)
+        fun mkArc(id: Long, sx: Float, ex: Float, tier: Int) =
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(
+                id, dummy, sx, ex, 0xFF38BDF8L, 0, false, 0f, false, false,
+                bridgeSide = BridgeSide.UPPER, concentricTier = tier
+            )
+
+        // 4 concentric nested/shared-endpoint tiers inside a tight sky with asymmetric endpoints + an intermediate 3+ capsule!
+        val arcs = listOf(
+            mkArc(1L, 100f * d, 280f * d, 0),
+            mkArc(2L, 100f * d, 420f * d, 1),
+            mkArc(3L, 40f * d, 520f * d, 2),
+            mkArc(4L, 0f * d, 620f * d, 3)
+        )
+        val centerY = 300f * d
+        val evalWave: (Float) -> Float = { centerY }
+        // Asymmetric endpoint Ys (simulating peak-to-trough & twin-pole endpoints)
+        val starts = mapOf(
+            1L to GeoPoint(100f * d, centerY - 8f * d),
+            2L to GeoPoint(100f * d, centerY - 8f * d),
+            3L to GeoPoint(40f * d, centerY + 4f * d),
+            4L to GeoPoint(0f * d, centerY - 4f * d)
+        )
+        val ends = mapOf(
+            1L to GeoPoint(280f * d, centerY + 4f * d),
+            2L to GeoPoint(420f * d, centerY - 4f * d),
+            3L to GeoPoint(520f * d, centerY + 4f * d),
+            4L to GeoPoint(620f * d, centerY - 4f * d)
+        )
+        val capsule = NodeObstacle(190f * d, centerY, 9.5f * d, 15.5f * d)
+
+        val resolved = StarBridgeGeometry.resolveHorizontalRegularBridges(
+            regularArcs = arcs,
+            startPoints = starts,
+            endPoints = ends,
+            centerYPx = centerY,
+            spineMaxExcursionPx = 4f * d,
+            minArchHeightPx = 22f * d,
+            maxArchHeightPx = 68f * d, // Forces compression across 4 tiers!
+            minTierGapPx = 15f * d,
+            baseShoulderPx = 42f * d,
+            minShoulderPx = 14f * d,
+            intermediateNodes = listOf(capsule),
+            densityScale = d
+        )
+
+        // 1. Innermost bridge 1 MUST still strictly clear the intermediate simultaneous capsule!
+        val b1 = resolved.first { it.arc.taskId == 1L }
+        val yAtCapsule = StarBridgeGeometry.evalHorizontalBridgeY(b1, capsule.x, 1f, 7.5f * d, evalWave)
+        assertTrue(
+            "Compressed Tier 0 bridge sliced into intermediate capsule! y=$yAtCapsule vs capsuleTop=${capsule.y - capsule.halfH}",
+            yAtCapsule < capsule.y - capsule.halfH - 2f * d
+        )
+
+        // 2. Every outer bridge MUST stay strictly above every inner bridge across entire overlap!
+        for (i in resolved.indices) {
+            for (j in i + 1 until resolved.size) {
+                val inner = resolved[i]
+                val outer = resolved[j]
+                var x = inner.sx + 5f * d
+                while (x <= inner.ex - 5f * d) {
+                    val yIn = StarBridgeGeometry.evalHorizontalBridgeY(inner, x, 1f, 7.5f * d, evalWave)
+                    val yOut = StarBridgeGeometry.evalHorizontalBridgeY(outer, x, 1f, 7.5f * d, evalWave)
+                    assertTrue(
+                        "Outer bridge ${outer.arc.taskId} crossed/touched inner ${inner.arc.taskId} at x=$x: yOut=$yOut, yIn=$yIn",
+                        yOut < yIn - 1.5f * d
+                    )
+                    x += 4f
+                }
+            }
+        }
+    }
+
+    @Test
+    fun highDensity3x_verticalNowPillAndBridges_zeroOverlapAudit() {
+        val d = 3.0f
+        val spineX = 112f * d
+        val evalWaveX: (Float) -> Float = { spineX }
+        val colYs = listOf(100f * d, 220f * d, 360f * d, 480f * d)
+        val dummy = TaskWithDetails(TimelineTaskEntity(1L, "t", startTimeMillis = baseNow, deadlineMillis = baseNow + 2 * hourMs), workCat)
+        val vArcs = listOf(
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(1L, dummy, 100f, 360f, 0xFF38BDF8L, 0, false, 0f, false, false),
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(2L, dummy, 100f, 480f, 0xFFA78BFAL, 1, false, 0f, false, false)
+        )
+        val vNodes = colYs.mapIndexed { idx, y ->
+            NodeObstacle(spineX, y, if (idx == 1) 12f * d else 9.5f * d, if (idx == 1) 15f * d else 9.5f * d)
+        }
+        val vBridges = StarBridgeGeometry.resolveVerticalRegularBridges(
+            regularArcs = vArcs,
+            startPoints = mapOf(1L to GeoPoint(spineX, colYs[0]), 2L to GeoPoint(spineX, colYs[0])),
+            endPoints = mapOf(1L to GeoPoint(spineX, colYs[2]), 2L to GeoPoint(spineX, colYs[3])),
+            spineCenterXPx = spineX,
+            spineMaxExcursionPx = 3.5f * d,
+            minArchWidthPx = 22f * d,
+            maxArchWidthPx = 86f * d,
+            minTierGapPx = 14f * d,
+            baseShoulderPx = 38f * d,
+            minShoulderPx = 14f * d,
+            intermediateNodes = vNodes,
+            densityScale = d
+        )
+        // Verify inner vertical bridge clears intermediate simultaneous capsule at colYs[1]!
+        val innerV = vBridges.first { it.arc.taskId == 1L }
+        val xAtCapsule = StarBridgeGeometry.evalVerticalBridgeX(innerV, colYs[1], 1f, 7f * d, evalWaveX)
+        assertTrue(
+            "Vertical bridge sliced intermediate capsule! x=$xAtCapsule vs capsuleLeft=${spineX - 12f * d}",
+            xAtCapsule < spineX - 12f * d - 2f * d
+        )
+
+        // Now place Vertical NOW pill FIRST via VerticalPillPlacer (full "此刻 21:31" -> compact "21:31" fallback!),
+        // verifying that even with 2 nested vertical bridges, it finds an exact zero-occlusion pocket in the left sky!
+        val nowY = colYs[1] + 10f * d
+        val filaments = colYs.map { HorizontalFilamentObstacle(it, spineX, 148f * d) }
+        val vPlacer = StarBridgeGeometry.VerticalPillPlacer(
+            corridorMinX = 4f * d,
+            corridorMaxX = 143f * d,
+            canvasMinY = 8f * d,
+            canvasMaxY = 600f * d,
+            regularBridges = vBridges,
+            longPortals = emptyList(),
+            horizonArchFactor = 1f,
+            regularLaneStepPx = 7f * d,
+            nodeObstacles = vNodes,
+            filaments = filaments,
+            nowXPx = spineX,
+            nowYPx = nowY,
+            nowDotRadiusPx = 13f * d,
+            bridgePadPx = 6f * d,
+            spinePadPx = 6.5f * d,
+            nodePadPx = 6.5f * d,
+            filamentPadYPx = 5.5f * d,
+            pillGapPx = 4.5f * d,
+            evalWaveX = evalWaveX,
+            densityScale = d
+        )
+        fun tryNow(w: Float, h: Float): GeoPoint? {
+            val hw = w * 0.5f
+            val minCx = 4f * d + hw + 1f
+            val maxCx = (spineX - 14f * d - hw).coerceAtLeast(minCx)
+            val cands = buildList {
+                for (dy in listOf(0f, -18f, 18f, -34f, 34f, -52f, 52f)) {
+                    for (cx in listOf(minCx, maxCx, (minCx + maxCx) * 0.5f)) {
+                        add(GeoPoint(cx, nowY + dy * d))
+                    }
+                }
+            }
+            return vPlacer.tryPlace(cands, w, h, GeoPoint(minCx, nowY), avoidNowLine = false)
+        }
+        val fullW = 60f * d
+        val compactW = 42f * d
+        val nowH = 18f * d
+        val fullPos = tryNow(fullW, nowH)
+        val (nowPos, chosenW) = if (fullPos != null) (fullPos to fullW) else (tryNow(compactW, nowH) to compactW)
+        assertTrue("Vertical NOW pill (full or compact) must find an occlusion-free left-sky placement", nowPos != null)
+
+        // Audit NOW pill against EVERY vertical bridge every 2px!
+        val nr = GeoRect(nowPos!!.x - chosenW * 0.5f, nowPos.y - nowH * 0.5f, nowPos.x + chosenW * 0.5f, nowPos.y + nowH * 0.5f)
+        for (vb in vBridges) {
+            val s0 = max(nr.top - 5f * d, vb.sy)
+            val s1 = min(nr.bottom + 5f * d, vb.ey)
+            var ty = s0
+            while (ty <= s1) {
+                val bx = StarBridgeGeometry.evalVerticalBridgeX(vb, ty, 1f, 7f * d, evalWaveX)
+                assertFalse("Vertical NOW pill collided with vertical bridge ${vb.arc.taskId} at y=$ty", bx in (nr.left - 5f * d)..(nr.right + 5f * d))
+                ty += 2f
+            }
+        }
+    }
+
+    @Test
+    fun curvedBezierTetherAndFocusedSkyLink_hardRejectedByHorizontalPillPlacer() {
+        val d = 3.0f
+        val centerY = 300f * d
+        val upperBeakY = 195f * d
+        val lowerBeakY = 405f * d
+        val evalWave: (Float) -> Float = { centerY }
+
+        // Shifted card creates curved S-tether from beakX=160dp to nodeX=200dp!
+        val curvedTether = VerticalTetherObstacle(
+            beakX = 160f * d,
+            beakY = upperBeakY,
+            nodeX = 200f * d,
+            nodeY = centerY
+        )
+        val dummy = TaskWithDetails(TimelineTaskEntity(99L, "长周期", startTimeMillis = baseNow, deadlineMillis = baseNow + 30 * dayMs), workCat)
+        val longArc = com.waveline.timeline.domain.model.WaveSpanArcLayout(
+            99L, dummy, 50f, 650f, 0xFF38BDF8L, 0, true, 0.4f, false, false, isLongSpan = true
+        )
+        val focusedPortal = com.waveline.timeline.domain.layout.ResolvedHorizontalPortal(
+            arc = longArc,
+            sx = 50f * d,
+            sy = centerY,
+            ex = 650f * d,
+            ey = centerY,
+            startLaneY = centerY - 28f * d,
+            startTailLen = 50f * d,
+            endLaneY = centerY - 28f * d,
+            endTailLen = 50f * d,
+            fadeTipPx = 11f * d,
+            focusedLaneY = upperBeakY + 12f * d
+        )
+
+        val placer = StarBridgeGeometry.HorizontalPillPlacer(
+            corridorMinY = upperBeakY + 5f * d,
+            corridorMaxY = lowerBeakY - 5f * d,
+            canvasMinX = 8f * d,
+            canvasMaxX = 700f * d,
+            regularBridges = emptyList(),
+            longPortals = listOf(focusedPortal),
+            horizonArchFactor = 1f,
+            regularLaneStepPx = 7.5f * d,
+            nodeObstacles = emptyList(),
+            tethers = listOf(curvedTether),
+            nowXPx = 680f * d,
+            nowYPx = centerY,
+            nowDotRadiusPx = 14f * d,
+            bridgePadPx = 6.5f * d,
+            spinePadPx = 7f * d,
+            nodePadPx = 7f * d,
+            tetherPadXPx = 7f * d,
+            tetherPadYPx = 4f * d,
+            pillGapPx = 5f * d,
+            evalWaveY = evalWave,
+            focusedLongPortalTaskId = 99L,
+            densityScale = d
+        )
+
+        // Pill directly on upper elbow of curved Bezier tether (x=162dp, y=215dp) MUST be rejected!
+        val pillOnBeakElbow = GeoRect(152f * d, 210f * d, 172f * d, 224f * d)
+        assertTrue("Pill sitting on curved tether near beakX must be rejected!", placer.hasHardCollision(pillOnBeakElbow))
+
+        // Pill directly on lower elbow of curved Bezier tether (x=198dp, y=280dp) MUST be rejected!
+        val pillOnNodeElbow = GeoRect(188f * d, 272f * d, 208f * d, 286f * d)
+        assertTrue("Pill sitting on curved tether near nodeX must be rejected!", placer.hasHardCollision(pillOnNodeElbow))
+
+        // Pill sitting on focused long-span dashed sky link (x=350dp, y=upperBeakY+15dp) MUST be rejected!
+        val pillOnFocusedSky = GeoRect(320f * d, upperBeakY + 8f * d, 380f * d, upperBeakY + 22f * d)
+        assertTrue("Pill sitting on focused long-span sky link must be rejected!", placer.hasHardCollision(pillOnFocusedSky))
+
+        // Pill in clean open sky well away from both MUST be accepted!
+        val cleanPill = GeoRect(320f * d, centerY + 35f * d, 380f * d, centerY + 51f * d)
+        assertFalse("Clean unobstructed sky slot must be accepted", placer.hasHardCollision(cleanPill))
+    }
+
+    @Test
+    fun backToBackAdjacentChain_endEqualsNextStart_unifiesColumnWithZeroCrossings() {
+        val tA = TaskWithDetails(TimelineTaskEntity(1L, "阶段A", categoryId = 1L, startTimeMillis = baseNow - 2 * hourMs, deadlineMillis = baseNow), workCat)
+        val tB = TaskWithDetails(TimelineTaskEntity(2L, "阶段B", categoryId = 2L, startTimeMillis = baseNow, deadlineMillis = baseNow + 2 * hourMs), studyCat)
+        val tC = TaskWithDetails(TimelineTaskEntity(3L, "总览C", categoryId = 3L, startTimeMillis = baseNow - 3 * hourMs, deadlineMillis = baseNow + 3 * hourMs), healthCat)
+
+        val layout = WaveLayoutEngine.buildLayout(
+            tasks = listOf(tA, tB, tC),
+            nowMillis = baseNow - 15 * minMs,
+            layoutMode = TimelineLayoutMode.PEAK_TROUGH,
+            timeScale = TimeScale.DAY,
+            selectedCategoryId = null,
+            isolateCategory = false,
+            showCompleted = true
+        )
+
+        // 21:30 (baseNow) MUST unify Task A DEADLINE & Task B START into a single simultaneous column!
+        val endA = layout.nodes.first { it.taskWithDetails.task.id == 1L && it.nodeType == TimelineNodeType.DEADLINE }
+        val startB = layout.nodes.first { it.taskWithDetails.task.id == 2L && it.nodeType == TimelineNodeType.START }
+        assertEquals(endA.columnIndex, startB.columnIndex)
+        assertEquals(endA.xDp, startB.xDp, 0.001f)
+        assertTrue("End A and Start B at identical timestamp must split onto opposite decks", endA.wavePosition != startB.wavePosition)
+
+        // All 3 bridges should resolve with ZERO crossings!
+        val arcs = layout.spanArcs
+        assertEquals(3, arcs.size)
+        for (i in arcs.indices) {
+            for (j in i + 1 until arcs.size) {
+                if (arcs[i].bridgeSide == arcs[j].bridgeSide) {
+                    assertFalse(
+                        "Adjacent chain bridges ${arcs[i].taskId} and ${arcs[j].taskId} interleaved on same side",
+                        StarBridgeGeometry.strictlyInterleaves(arcs[i].startXDp, arcs[i].endXDp, arcs[j].startXDp, arcs[j].endXDp)
+                    )
+                }
+            }
+        }
     }
 }
