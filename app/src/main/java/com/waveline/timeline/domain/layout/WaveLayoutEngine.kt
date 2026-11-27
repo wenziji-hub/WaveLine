@@ -20,6 +20,7 @@ import java.time.ZoneId
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.sign
@@ -67,21 +68,29 @@ object WaveLayoutEngine {
                 (-cos(PI * u)).toFloat()
             }
             WaveCurveStyle.ORGANIC_HILLS -> {
-                val base = -cos(PI * u)
-                val heightMod = 0.80 + 0.20 * cos(PI * u * 0.5 + 0.55)
-                (base * heightMod).toFloat().coerceIn(-1f, 1f)
+                // C1-smooth rolling organic hills: exact horizontal tangent (dy/du == 0) at EVERY
+                // integer column u = k so unequal proportional/simultaneous gaps join with ZERO kinks!
+                val k = floor(u).toInt()
+                val tau = (u - k).coerceIn(0.0, 1.0)
+                val h0 = (if (k % 2 == 0) -1.0 else 1.0) * (0.80 + 0.20 * cos(PI * k * 0.5 + 0.55))
+                val h1 = (if ((k + 1) % 2 == 0) -1.0 else 1.0) * (0.80 + 0.20 * cos(PI * (k + 1) * 0.5 + 0.55))
+                val ease = 0.5 - 0.5 * cos(PI * tau)
+                (h0 + (h1 - h0) * ease).toFloat().coerceIn(-1f, 1f)
             }
             WaveCurveStyle.RIBBON_STEPS -> {
+                // Silky flowing ribbon terrace with zero endpoint slope and gentle fluid inflection
                 val s = (-cos(PI * u)).toFloat()
                 val g1 = 1.5f * s - 0.5f * s * s * s
                 val g2 = 1.5f * g1 - 0.5f * g1 * g1 * g1
-                g2.coerceIn(-1f, 1f)
+                (0.62f * g1 + 0.38f * g2).coerceIn(-1f, 1f)
             }
             WaveCurveStyle.PULSE_BEAT -> {
                 val s = (-cos(PI * u)).toFloat()
-                val shaped = sign(s) * abs(s).pow(1.68f)
-                val harmonic = -0.14f * sin(2.0 * PI * u).toFloat()
-                (shaped * 0.92f + harmonic).coerceIn(-1f, 1f)
+                val shaped = sign(s) * abs(s).pow(1.48f)
+                val sinPi = sin(PI * u).toFloat()
+                // Modulated by sin^2(PI*u) so derivative is strictly 0 at every node column (zero kinks!)
+                val harmonic = -0.15f * sin(2.0 * PI * u).toFloat() * sinPi * sinPi
+                (shaped * 0.94f + harmonic).coerceIn(-1f, 1f)
             }
             WaveCurveStyle.HORIZON_ARC -> {
                 // Serene ultra-minimal horizon curve so concentric Star Bridges command the stage

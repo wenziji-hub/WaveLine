@@ -1463,4 +1463,36 @@ class StarBridgeGeometryTest {
         val xAtCap = StarBridgeGeometry.evalVerticalBridgeX(innerV, capsule.y, 1f, 7f * d, evalWaveX)
         assertTrue("Coupled vertical inner bridge must still clear intermediate capsule! x=$xAtCap", xAtCap < spineX - 12f * d - 2f * d)
     }
+
+    @Test
+    fun organicHillsParallelTracks_taperIntoNodesAndMaintainNormalClearanceOnSteepSlopes() {
+        val d = 3.0f
+        val laneStepPx = 9.0f * d
+        val centerY = 260f * d
+        val amp = 32f * d
+        val nodeXs = listOf(100f * d, 240f * d, 380f * d, 520f * d)
+        val evalHill: (Float) -> Float = { x ->
+            val u = WaveLayoutEngine.wavePhaseU(x, nodeXs, nodeXs.first(), 140f * d)
+            WaveLayoutEngine.morphedWaveYForPhase(u, centerY, amp, WaveCurveStyle.ORGANIC_HILLS, WaveCurveStyle.ORGANIC_HILLS, 1f)
+        }
+        val t0 = TaskWithDetails(TimelineTaskEntity(501L, "轨道0", startTimeMillis = baseNow, deadlineMillis = baseNow + 3 * hourMs), workCat)
+        val t1 = TaskWithDetails(TimelineTaskEntity(502L, "轨道1", startTimeMillis = baseNow, deadlineMillis = baseNow + 3 * hourMs), studyCat)
+        val arc0 = com.waveline.timeline.domain.model.WaveSpanArcLayout(501L, t0, 100f, 520f, 0xFF38BDF8L, laneIndex = 0, isInProgress = false, progressFraction = 0f, isDimmed = false, isCompleted = false)
+        val arc1 = com.waveline.timeline.domain.model.WaveSpanArcLayout(502L, t1, 100f, 520f, 0xFFA78BFAL, laneIndex = 1, isInProgress = false, progressFraction = 0f, isDimmed = false, isCompleted = false)
+        val b0 = com.waveline.timeline.domain.layout.ResolvedHorizontalBridge(arc0, 100f * d, evalHill(100f * d), 520f * d, evalHill(520f * d), BridgeSide.UPPER, 0, 24f * d, 40f * d, centerY - 24f * d)
+        val b1 = com.waveline.timeline.domain.layout.ResolvedHorizontalBridge(arc1, 100f * d, evalHill(100f * d), 520f * d, evalHill(520f * d), BridgeSide.UPPER, 1, 38f * d, 40f * d, centerY - 38f * d)
+
+        // Endpoints must smoothly taper to exact node center (no 90-degree vertical sticks!)
+        assertEquals(evalHill(100f * d), StarBridgeGeometry.evalHorizontalBridgeY(b1, 100f * d, 0f, laneStepPx, evalHill), 0.1f)
+        assertEquals(evalHill(520f * d), StarBridgeGeometry.evalHorizontalBridgeY(b1, 520f * d, 0f, laneStepPx, evalHill), 0.1f)
+
+        // On steepest mid-slope (x = 310dp), vertical separation expands by normal compensation so perpendicular gap stays crisp (>= 8.5dp)!
+        val slopeX = 310f * d
+        val y0 = StarBridgeGeometry.evalHorizontalBridgeY(b0, slopeX, 0f, laneStepPx, evalHill)
+        val y1 = StarBridgeGeometry.evalHorizontalBridgeY(b1, slopeX, 0f, laneStepPx, evalHill)
+        val verticalGap = abs(y0 - y1)
+        val slope = (evalHill(slopeX + 4f) - evalHill(slopeX - 4f)) / 8f
+        val perpGapDp = (verticalGap / kotlin.math.hypot(1f, slope)) / d
+        assertTrue("Steep mountain slope must maintain >= 8.2dp perpendicular separation between 2 tracks! actual=${perpGapDp}dp", perpGapDp >= 8.2f)
+    }
 }

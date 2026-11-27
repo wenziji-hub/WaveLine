@@ -855,11 +855,32 @@ object StarBridgeGeometry {
         return results
     }
 
+    private fun evalNormalCompensatedTrackOffset(
+        pos: Float,
+        start: Float,
+        end: Float,
+        rawLaneOffset: Float,
+        laneStepPx: Float,
+        baseWave: (Float) -> Float
+    ): Float {
+        if (abs(rawLaneOffset) <= 0.05f) return 0f
+        val span = (end - start).coerceAtLeast(1f)
+        // Smooth S-curve turnout out of start & end node jewels (zero harsh 90-degree vertical sticks!)
+        val taperLen = min(laneStepPx * 3.2f, span * 0.24f).coerceAtLeast(1f)
+        val endTaper = min(smootherstep(0f, taperLen, pos - start), smootherstep(0f, taperLen, end - pos))
+        if (endTaper <= 0.001f) return 0f
+        // Normal compensation keeps perpendicular track separation constant even on steep mountain/ribbon slopes!
+        val dx = 4f
+        val slope = (baseWave(pos + dx) - baseWave(pos - dx)) / (2f * dx)
+        val normalComp = hypot(1f, slope).coerceAtMost(1.48f)
+        return rawLaneOffset * endTaper * normalComp
+    }
+
     /**
      * Evaluates the Y coordinate of a resolved horizontal regular bridge at [x],
      * smoothly morphing between wavy track styles (horizonArchFactor = 0) and silky Star Bridge (horizonArchFactor = 1).
-     * Supports localized magnetic ribbon-coupling ("上下贴合") when [ResolvedHorizontalBridge.coupledStarYs] is present,
-     * and mountain-wave track-hugging flow when [ResolvedHorizontalBridge.isDemotedToTrack] is true.
+     * Supports organic tangent ribbon lamination when [ResolvedHorizontalBridge.coupledStarYs] is present,
+     * and normal-compensated multi-track flow in mountain-wave / demoted track modes.
      */
     fun evalHorizontalBridgeY(
         bridge: ResolvedHorizontalBridge,
@@ -869,11 +890,11 @@ object StarBridgeGeometry {
         baseWaveY: (Float) -> Float
     ): Float {
         if (bridge.isDemotedToTrack) {
-            val trackOffset = computeWaveLaneOffsetPx(bridge.demotedTrackLane, laneStepPx * 0.72f)
-            return baseWaveY(x) + trackOffset
+            val rawOffset = computeWaveLaneOffsetPx(bridge.demotedTrackLane, laneStepPx * 0.88f)
+            return baseWaveY(x) + evalNormalCompensatedTrackOffset(x, bridge.sx, bridge.ex, rawOffset, laneStepPx, baseWaveY)
         }
-        val waveLaneOffset = computeWaveLaneOffsetPx(bridge.arc.laneIndex, laneStepPx)
-        val waveY = baseWaveY(x) + waveLaneOffset
+        val rawWaveOffset = computeWaveLaneOffsetPx(bridge.arc.laneIndex, laneStepPx)
+        val waveY = baseWaveY(x) + evalNormalCompensatedTrackOffset(x, bridge.sx, bridge.ex, rawWaveOffset, laneStepPx, baseWaveY)
         if (horizonArchFactor <= 0.001f || bridge.ex - bridge.sx <= 1f) {
             return waveY
         }
@@ -899,11 +920,11 @@ object StarBridgeGeometry {
         baseWaveX: (Float) -> Float
     ): Float {
         if (bridge.isDemotedToTrack) {
-            val trackOffset = if (bridge.demotedTrackLane <= 0) 0f else -bridge.demotedTrackLane * laneStepPx * 0.72f
-            return baseWaveX(y) + trackOffset
+            val rawOffset = if (bridge.demotedTrackLane <= 0) 0f else -bridge.demotedTrackLane * laneStepPx * 0.88f
+            return baseWaveX(y) + evalNormalCompensatedTrackOffset(y, bridge.sy, bridge.ey, rawOffset, laneStepPx, baseWaveX)
         }
-        val waveLaneOffset = if (bridge.arc.laneIndex <= 0) 0f else -bridge.arc.laneIndex * laneStepPx
-        val waveX = baseWaveX(y) + waveLaneOffset
+        val rawWaveOffset = if (bridge.arc.laneIndex <= 0) 0f else -bridge.arc.laneIndex * laneStepPx
+        val waveX = baseWaveX(y) + evalNormalCompensatedTrackOffset(y, bridge.sy, bridge.ey, rawWaveOffset, laneStepPx, baseWaveX)
         if (horizonArchFactor <= 0.001f || bridge.ey - bridge.sy <= 1f) {
             return waveX
         }

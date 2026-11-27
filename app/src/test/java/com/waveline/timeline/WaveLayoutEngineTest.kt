@@ -264,4 +264,29 @@ class WaveLayoutEngineTest {
             assertEquals(expectedY, y, 0.01f)
         }
     }
+
+    @Test
+    fun allCurveStyles_joinC1SmoothlyWithZeroKinkAcrossUnevenNodeGaps() {
+        val nodeXs = listOf(120f, 240f, 560f, 690f, 990f) // Highly uneven 120dp vs 320dp gaps!
+        val center = 300f
+        val amp = 48f
+        val eps = 0.25f
+
+        for (style in WaveCurveStyle.entries) {
+            fun evalY(x: Float): Float {
+                val u = WaveLayoutEngine.wavePhaseU(x, nodeXs, 120f, 156f)
+                return WaveLayoutEngine.morphedWaveYForPhase(u, center, amp, style, style, 1f)
+            }
+            for (i in 1 until nodeXs.lastIndex) {
+                val x = nodeXs[i]
+                val yMid = evalY(x)
+                val leftSlope = (yMid - evalY(x - eps)) / eps
+                val rightSlope = (evalY(x + eps) - yMid) / eps
+                assertTrue(
+                    "Style $style had C0 kink at uneven node $i (leftSlope=$leftSlope, rightSlope=$rightSlope)",
+                    kotlin.math.abs(leftSlope - rightSlope) < 0.05f
+                )
+            }
+        }
+    }
 }

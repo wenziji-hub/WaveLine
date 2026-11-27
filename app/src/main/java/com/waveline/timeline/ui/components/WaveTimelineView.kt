@@ -17,6 +17,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -600,11 +601,11 @@ fun WaveTimelineView(
                 (66f * fontScaleFactor).dp
             )
         }
-        val cardWidthDp = if (isCompactLandscape) 134.dp else 144.dp
-        val heroCardHeightDp = (cardBodyHeightDp + (if (isCompactLandscape) 6.dp else 9.dp))
+        val cardWidthDp = if (isCompactLandscape) 142.dp else 154.dp
+        val heroCardHeightDp = (cardBodyHeightDp + (if (isCompactLandscape) 2.dp else 4.dp))
         val standardCardHeightDp = cardBodyHeightDp
-        val compactCardHeightDp = (cardBodyHeightDp - (if (isCompactLandscape) 5.dp else 7.dp)).coerceAtLeast(46.dp)
-        // Reserve vertical layout budget using Hero card height so taller Hero cards NEVER clip Top Ruler or bottom dock!
+        val compactCardHeightDp = (cardBodyHeightDp - (if (isCompactLandscape) 3.dp else 4.dp)).coerceAtLeast(48.dp)
+        // Reserve vertical layout budget using Hero card height so cards NEVER clip Top Ruler or bottom dock!
         val totalCardBoxHeightDp = heroCardHeightDp
 
         val topRulerHeightPx = with(density) { topRulerHeightDp.toPx() }
@@ -620,9 +621,7 @@ fun WaveTimelineView(
                 task.isCompleted || node.isDimmed -> HorizontalCardTier.COMPACT
                 isFocused ||
                     node.urgency == TaskUrgency.OVERDUE ||
-                    node.urgency == TaskUrgency.CRITICAL ||
-                    node.urgency == TaskUrgency.IN_PROGRESS ||
-                    node.taskWithDetails.totalSubtaskCount > 0 -> HorizontalCardTier.HERO
+                    node.urgency == TaskUrgency.CRITICAL -> HorizontalCardTier.HERO
                 else -> HorizontalCardTier.STANDARD
             }
         }
@@ -634,13 +633,9 @@ fun WaveTimelineView(
         }
 
         fun organicOutwardLiftPx(node: WaveNodeLayout, tier: HorizontalCardTier): Float {
-            // Subtle floating skyline altitude rhythm (pushes gently OUTWARD from wave -> 0 bridge collision!)
-            val baseTierLiftDp = when (tier) {
-                HorizontalCardTier.HERO -> 0f
-                HorizontalCardTier.STANDARD -> if ((node.columnIndex / 2) % 2 == 1) 6.5f else 1.5f
-                HorizontalCardTier.COMPACT -> 10f
-            }
-            return (if (isCompactLandscape) baseTierLiftDp * 0.55f else baseTierLiftDp) * densityPx
+            // Serene, steady deck alignment — only completed/quiet cards step gently outward by 3dp
+            val liftDp = if (tier == HorizontalCardTier.COMPACT) 3f else 0f
+            return liftDp * densityPx
         }
 
         val minWaveYPx = topRulerHeightPx + totalCardBoxHeightPx + dockNeckPx
@@ -745,7 +740,7 @@ fun WaveTimelineView(
             maxMappedX + 184f * densityPx
         )
         val totalWidthDp = with(density) { totalWidthPx.toDp() }
-        val regularLaneStepPx = 7.5f * densityPx
+        val regularLaneStepPx = 9.0f * densityPx
 
         // =========================================================================================
         // TIER 3: ULTRA-FAST STAGE GEOMETRY CACHE
@@ -1045,9 +1040,9 @@ fun WaveTimelineView(
                     baseWaveY = ::evalWaveY
                 )
                 val samples = when {
-                    bridge.hasCoupledRibbon && horizonArchFactor > 0.05f -> 36
-                    !bridge.isDemotedToTrack && horizonArchFactor > 0.99f -> 20
-                    else -> (bridge.arc.slotDistance * 8).coerceIn(16, 44)
+                    bridge.hasCoupledRibbon && horizonArchFactor > 0.05f -> 40
+                    !bridge.isDemotedToTrack && horizonArchFactor > 0.99f -> 28
+                    else -> (bridge.arc.slotDistance * 18).coerceIn(28, 120)
                 }
                 val fullPath = buildFixedSampleHorizontalPath(bridge.sx, bridge.ex, samples, ::arcY)
                 val arc = bridge.arc
@@ -2147,8 +2142,8 @@ private fun PrecisionMicroPill(
 }
 
 /**
- * O(N) zero-binary-search wave path builder across column segments (10 pts/half-wave).
- * 20x faster than pixel-stepping across 15,000px canvases!
+ * Zero-allocation O(N) smooth quadratic-Bezier wave path builder across column segments (20 pts/half-wave).
+ * Vector-silky at every zoom level (58%-185%) across Organic Hills, Tide, Ribbon & Pulse!
  */
 private fun buildSegmentHorizontalWavePath(
     totalWidthPx: Float,
@@ -2166,41 +2161,58 @@ private fun buildSegmentHorizontalWavePath(
     fun yForU(u: Double) = WaveLayoutEngine.morphedWaveYForPhase(
         u, centerYPx, amplitudePx, fromStyle, toStyle, morphProgress
     )
+    var hasStarted = false
+    var prevX = 0f
+    var prevY = 0f
+    fun pushPoint(x: Float, y: Float) {
+        if (!hasStarted) {
+            path.moveTo(x, y)
+            hasStarted = true
+        } else {
+            path.quadraticTo(prevX, prevY, (prevX + x) * 0.5f, (prevY + y) * 0.5f)
+        }
+        prevX = x
+        prevY = y
+    }
+    fun finish() {
+        if (hasStarted) path.lineTo(prevX, prevY)
+    }
+
     if (columnXsPx.size <= 1) {
         val anchor = columnXsPx.firstOrNull() ?: startOffsetPx
-        val steps = 36
+        val steps = 64
         for (i in 0..steps) {
             val x = totalWidthPx * (i.toFloat() / steps)
-            val y = yForU(((x - anchor) / safeHalf).toDouble())
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            pushPoint(x, yForU(((x - anchor) / safeHalf).toDouble()))
         }
+        finish()
         return path
     }
     val firstX = columnXsPx.first()
-    val leadSteps = 8
+    val leadSteps = 14
     for (i in 0..leadSteps) {
         val x = firstX * (i.toFloat() / leadSteps)
-        val y = yForU(((x - firstX) / safeHalf).toDouble())
-        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        pushPoint(x, yForU(((x - firstX) / safeHalf).toDouble()))
     }
-    val segSteps = 10
+    val segSteps = 20
     for (c in 0 until columnXsPx.lastIndex) {
         val x0 = columnXsPx[c]
         val x1 = columnXsPx[c + 1]
         for (k in 1..segSteps) {
             val frac = k.toFloat() / segSteps
             val x = x0 + (x1 - x0) * frac
-            path.lineTo(x, yForU(c.toDouble() + frac.toDouble()))
+            pushPoint(x, yForU(c.toDouble() + frac.toDouble()))
         }
     }
     val lastIdx = columnXsPx.lastIndex
     val lastX = columnXsPx[lastIdx]
-    val tailSteps = 8
+    val tailSteps = 14
     for (k in 1..tailSteps) {
         val x = lastX + (totalWidthPx - lastX) * (k.toFloat() / tailSteps)
         val u = lastIdx.toDouble() + ((x - lastX) / safeHalf).toDouble()
-        path.lineTo(x, yForU(u))
+        pushPoint(x, yForU(u))
     }
+    finish()
     return path
 }
 
@@ -2214,11 +2226,21 @@ private fun buildFixedSampleHorizontalPath(
     val safeStart = minOf(startX, endX)
     val safeEnd = maxOf(startX, endX)
     val n = samples.coerceAtLeast(2)
-    path.moveTo(safeStart, evalY(safeStart))
+    var prevX = safeStart
+    var prevY = evalY(safeStart)
+    path.moveTo(prevX, prevY)
     for (i in 1..n) {
         val x = safeStart + (safeEnd - safeStart) * (i.toFloat() / n)
-        path.lineTo(x, evalY(x))
+        val y = evalY(x)
+        if (i == 1) {
+            path.lineTo((prevX + x) * 0.5f, (prevY + y) * 0.5f)
+        } else {
+            path.quadraticTo(prevX, prevY, (prevX + x) * 0.5f, (prevY + y) * 0.5f)
+        }
+        prevX = x
+        prevY = y
     }
+    path.lineTo(prevX, prevY)
     return path
 }
 
@@ -2435,55 +2457,42 @@ private fun DrawScope.drawLuminousRainbowBridge(
         else -> 1f
     }
 
-    val waveLaneOffset = if (bridge.isDemotedToTrack) {
-        StarBridgeGeometry.computeWaveLaneOffsetPx(bridge.demotedTrackLane, laneStepPx * 0.72f)
-    } else {
-        StarBridgeGeometry.computeWaveLaneOffsetPx(arc.laneIndex, laneStepPx) * (1f - horizonArchFactor)
-    }
-    if (abs(waveLaneOffset) > 1.5f) {
-        val baseSy = baseWaveY(bridge.sx)
-        val baseEy = baseWaveY(bridge.ex)
-        drawLine(
-            color = categoryColor.copy(alpha = 0.44f * baseAlpha),
-            start = Offset(bridge.sx, baseSy),
-            end = Offset(bridge.sx, baseSy + waveLaneOffset),
-            strokeWidth = 1.5.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = categoryColor.copy(alpha = 0.44f * baseAlpha),
-            start = Offset(bridge.ex, baseEy),
-            end = Offset(bridge.ex, baseEy + waveLaneOffset),
-            strokeWidth = 1.5.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-    }
-
+    // Parallel wave-track / coupled-ribbon crisp multi-track styling:
+    // Tighter glow + dark-canvas optical casing so 2 overlapping mountain tracks read unmistakably as 2 distinct rails!
+    val isWavyParallelTrack = (horizonArchFactor < 0.65f || bridge.isDemotedToTrack) && !isFocused
     val isCoupledRibbon = bridge.hasCoupledRibbon && !bridge.isDemotedToTrack && !isFocused && horizonArchFactor > 0.45f
-    val demotedScale = when {
+    val needsCrispTrackCasing = (isWavyParallelTrack || isCoupledRibbon) && !arc.isDimmed
+    val coreScale = when {
         bridge.isDemotedToTrack && !isFocused -> 0.78f
-        isCoupledRibbon -> 0.91f
+        isWavyParallelTrack -> 0.82f
+        isCoupledRibbon -> 0.88f
         else -> 1f
     }
-    val auraScale = if (isCoupledRibbon) 0.78f else demotedScale
+    val auraScale = when {
+        isWavyParallelTrack -> 0.66f
+        isCoupledRibbon -> 0.74f
+        else -> coreScale
+    }
+    val glowAlphaMul = if (isWavyParallelTrack) 0.74f else 1f
+    val trackCasingColor = waveColors.canvasBackgroundBottom.copy(alpha = 0.86f * baseAlpha)
 
     val blendStartCat = lerp(waveColors.startNodeColor, categoryColor, 0.50f)
     val blendCatEnd = lerp(categoryColor, waveColors.deadlineNodeColor, 0.48f)
 
     val outerAuraBrush = Brush.horizontalGradient(
         colors = listOf(
-            waveColors.startNodeColor.copy(alpha = (if (isFocused) 0.34f else 0.21f) * baseAlpha),
-            categoryColor.copy(alpha = (if (isFocused) 0.38f else 0.24f) * baseAlpha),
-            waveColors.deadlineNodeColor.copy(alpha = (if (isFocused) 0.34f else 0.21f) * baseAlpha)
+            waveColors.startNodeColor.copy(alpha = (if (isFocused) 0.34f else 0.21f * glowAlphaMul) * baseAlpha),
+            categoryColor.copy(alpha = (if (isFocused) 0.38f else 0.24f * glowAlphaMul) * baseAlpha),
+            waveColors.deadlineNodeColor.copy(alpha = (if (isFocused) 0.34f else 0.21f * glowAlphaMul) * baseAlpha)
         ),
         startX = bridge.sx,
         endX = bridge.ex
     )
     val midGlowBrush = Brush.horizontalGradient(
         colors = listOf(
-            waveColors.startNodeColor.copy(alpha = (if (isFocused) 0.44f else 0.28f) * baseAlpha),
-            categoryColor.copy(alpha = (if (isFocused) 0.48f else 0.30f) * baseAlpha),
-            waveColors.deadlineNodeColor.copy(alpha = (if (isFocused) 0.44f else 0.28f) * baseAlpha)
+            waveColors.startNodeColor.copy(alpha = (if (isFocused) 0.44f else 0.28f * glowAlphaMul) * baseAlpha),
+            categoryColor.copy(alpha = (if (isFocused) 0.48f else 0.30f * glowAlphaMul) * baseAlpha),
+            waveColors.deadlineNodeColor.copy(alpha = (if (isFocused) 0.44f else 0.28f * glowAlphaMul) * baseAlpha)
         ),
         startX = bridge.sx,
         endX = bridge.ex
@@ -2502,11 +2511,18 @@ private fun DrawScope.drawLuminousRainbowBridge(
 
     if (cached.isNowAlignedActive) {
         cached.remainingPath?.let { remPath ->
+            if (needsCrispTrackCasing) {
+                drawPath(
+                    path = remPath,
+                    color = trackCasingColor,
+                    style = Stroke(width = (3.8f * coreScale + 2.2f).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            }
             drawPath(
                 path = remPath,
-                color = categoryColor.copy(alpha = 0.28f),
+                color = categoryColor.copy(alpha = 0.34f),
                 style = Stroke(
-                    width = if (isFocused) 5.dp.toPx() else 3.8.dp.toPx(),
+                    width = if (isFocused) 5.dp.toPx() else (3.8f * coreScale).dp.toPx(),
                     cap = StrokeCap.Round,
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 7f), 0f)
                 )
@@ -2523,15 +2539,22 @@ private fun DrawScope.drawLuminousRainbowBridge(
                 brush = midGlowBrush,
                 style = Stroke(width = (if (isFocused) 11f else 8.2f * auraScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
+            if (needsCrispTrackCasing) {
+                drawPath(
+                    path = elapsedPath,
+                    color = trackCasingColor,
+                    style = Stroke(width = (4.8f * coreScale + 2.2f).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            }
             drawPath(
                 path = elapsedPath,
                 brush = coreRainbowBrush,
-                style = Stroke(width = (if (isFocused) 6f else 4.8f * demotedScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                style = Stroke(width = (if (isFocused) 6f else 4.8f * coreScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
             drawPath(
                 path = elapsedPath,
-                color = Color.White.copy(alpha = 0.36f * baseAlpha),
-                style = Stroke(width = (if (isFocused) 1.3f else 1.05f * demotedScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                color = Color.White.copy(alpha = 0.38f * baseAlpha),
+                style = Stroke(width = (if (isFocused) 1.3f else 1.05f * coreScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
 
             val litSpan = cached.progressEndX - bridge.sx
@@ -2540,8 +2563,8 @@ private fun DrawScope.drawLuminousRainbowBridge(
                 val beadY = StarBridgeGeometry.evalHorizontalBridgeY(
                     bridge, beadX, horizonArchFactor, laneStepPx, baseWaveY
                 )
-                drawCircle(color = categoryColor.copy(alpha = 0.48f), radius = 4.8.dp.toPx(), center = Offset(beadX, beadY))
-                drawCircle(color = Color.White.copy(alpha = 0.94f), radius = 2.1.dp.toPx(), center = Offset(beadX, beadY))
+                drawCircle(color = categoryColor.copy(alpha = 0.48f), radius = 4.5.dp.toPx(), center = Offset(beadX, beadY))
+                drawCircle(color = Color.White.copy(alpha = 0.94f), radius = 2.dp.toPx(), center = Offset(beadX, beadY))
             }
         }
         drawNowAlignedCometHead(
@@ -2561,15 +2584,22 @@ private fun DrawScope.drawLuminousRainbowBridge(
             brush = midGlowBrush,
             style = Stroke(width = (if (isFocused) 10.5f else 7.8f * auraScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
+        if (needsCrispTrackCasing) {
+            drawPath(
+                path = cached.fullPath,
+                color = trackCasingColor,
+                style = Stroke(width = (4.7f * coreScale + 2.2f).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+        }
         drawPath(
             path = cached.fullPath,
             brush = coreRainbowBrush,
-            style = Stroke(width = (if (isFocused) 5.8f else 4.7f * demotedScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            style = Stroke(width = (if (isFocused) 5.8f else 4.7f * coreScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
         drawPath(
             path = cached.fullPath,
-            color = Color.White.copy(alpha = 0.32f * baseAlpha),
-            style = Stroke(width = (if (isFocused) 1.25f else 1.0f * demotedScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            color = Color.White.copy(alpha = 0.34f * baseAlpha),
+            style = Stroke(width = (if (isFocused) 1.25f else 1.0f * coreScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
     }
 }
@@ -2856,10 +2886,10 @@ private fun diamondPath(center: Offset, halfDiagonal: Float): Path =
     fillDiamondPath(Path(), center, halfDiagonal)
 
 /**
- * v5.2.0 Sculpted Celestial Frosted-Glass Time Card:
- * - Organic super-rounded glass squircle (NO cartoon speech-bubble triangle, NO vertical side bar!)
- * - Gradient specular rim lighting + top-left corner aurora wash + magnetic glowing docking clasp
- * - 3 semantic height tiers (Hero / Standard / Compact) with integrated frosted time capsule & subtask progress
+ * v5.6.0 Calm Pebble Capsule Time Card with Concentric Circular Ring Medallion:
+ * - Soft, organic full-rounded pebble capsule silhouette (22–26dp radius), ZERO visual clutter
+ * - Calm matte-silk surface + subtle hairline border (no neon halos, no spotlight washes, no vertical bar)
+ * - Concentric circular completion / live subtask-progress ring medallion nestled inside the rounded right end
  * - 100% Compose-skippable @Immutable model -> locked 120fps during zoom!
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -2879,7 +2909,6 @@ private fun SleekWaveNodeCard(
     val typeAccent = if (model.isStart) waveColors.startNodeColor else waveColors.deadlineNodeColor
     val isPeak = model.isPeak
     val isFocused = model.isFocused
-    val isHero = model.tier == HorizontalCardTier.HERO
     val isCompactTier = model.tier == HorizontalCardTier.COMPACT
 
     val urgencyColor = when (model.urgency) {
@@ -2887,7 +2916,7 @@ private fun SleekWaveNodeCard(
         TaskUrgency.OVERDUE -> waveColors.overdueColor
         TaskUrgency.CRITICAL -> waveColors.deadlineNodeColor
         TaskUrgency.IN_PROGRESS -> waveColors.inProgressColor
-        TaskUrgency.SOON -> waveColors.soonColor
+        TaskUrgency.SOON -> MaterialTheme.colorScheme.onSurfaceVariant
         TaskUrgency.UPCOMING -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
@@ -2895,40 +2924,35 @@ private fun SleekWaveNodeCard(
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = when {
-            isPressed -> 0.96f
-            isFocused -> 1.03f
+            isPressed -> 0.965f
+            isFocused -> 1.025f
             else -> 1f
         },
-        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
-        label = "sleek_card_scale"
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "pebble_card_scale"
     )
     val cardAlpha by animateFloatAsState(
         targetValue = when {
             model.isDimmed -> 0.24f
-            model.isCompleted -> 0.68f
+            model.isCompleted -> 0.64f
             else -> 1f
         },
         animationSpec = tween(180),
-        label = "sleek_card_alpha"
-    )
-    val checkFillColor by animateColorAsState(
-        targetValue = if (model.isCompleted) waveColors.startNodeColor else Color.Transparent,
-        animationSpec = tween(180),
-        label = "check_fill"
+        label = "pebble_card_alpha"
     )
 
-    val borderBaseColor = when {
-        isFocused -> categoryColor
-        model.urgency == TaskUrgency.OVERDUE && !model.isCompleted -> waveColors.overdueColor.copy(alpha = 0.78f)
-        model.urgency == TaskUrgency.CRITICAL && !model.isCompleted -> typeAccent.copy(alpha = 0.62f)
-        isHero -> lerp(waveColors.cardBorder, categoryColor, 0.34f)
-        else -> waveColors.cardBorder.copy(alpha = 0.80f)
+    val surfaceFill = lerp(
+        waveColors.cardSurface,
+        if (model.urgency == TaskUrgency.OVERDUE && !model.isCompleted) waveColors.overdueColor else categoryColor,
+        if (isFocused) 0.08f else 0.035f
+    ).copy(alpha = 0.95f)
+
+    val borderColor = when {
+        isFocused -> categoryColor.copy(alpha = 0.85f)
+        model.urgency == TaskUrgency.OVERDUE && !model.isCompleted -> waveColors.overdueColor.copy(alpha = 0.58f)
+        else -> waveColors.cardBorder.copy(alpha = 0.82f)
     }
-
-    val glassTopLeft = lerp(waveColors.cardSurface, Color.White, if (isHero) 0.08f else 0.05f).copy(alpha = 0.96f)
-    val glassBottomRight = lerp(waveColors.cardSurface, categoryColor, if (isHero) 0.13f else 0.07f).copy(alpha = 0.95f)
-    val rimHighlight = lerp(borderBaseColor, Color.White, if (isFocused) 0.42f else 0.32f)
-    val rimTail = borderBaseColor.copy(alpha = if (isFocused) 0.85f else 0.42f)
+    val topSheenColor = Color.White.copy(alpha = if (isFocused) 0.12f else 0.06f)
 
     Box(
         modifier = modifier
@@ -2938,56 +2962,34 @@ private fun SleekWaveNodeCard(
                 alpha = cardAlpha
             }
             .drawWithCache {
-                val radius = (when {
-                    isCompactTier -> 18.dp
-                    isCompact -> 13.dp
-                    isHero -> 16.dp
-                    else -> 15.dp
-                }).toPx().coerceAtMost(size.height * 0.44f)
+                val radius = (size.height * 0.42f).coerceIn(18.dp.toPx(), 26.dp.toPx())
                 val corner = CornerRadius(radius, radius)
+                val borderStroke = Stroke(width = if (isFocused) 1.35.dp.toPx() else 0.9.dp.toPx())
+                val innerInset = 0.75.dp.toPx()
+                val innerCorner = CornerRadius((radius - innerInset).coerceAtLeast(1f), (radius - innerInset).coerceAtLeast(1f))
+                val innerSheenBrush = Brush.verticalGradient(
+                    colors = listOf(topSheenColor, Color.Transparent),
+                    startY = 0f,
+                    endY = size.height * 0.45f
+                )
+                val peekShift = (if (isPeak) -4.dp else 4.dp).toPx()
+                val peekInset = 12.dp.toPx()
+                val peekStroke = Stroke(width = 0.8.dp.toPx())
                 val dockY = if (isPeak) size.height else 0f
-                val dockFrac = beakFractionProvider().coerceIn(0.18f, 0.82f)
-                val dockX = size.width * dockFrac
-
-                val fillBrush = Brush.linearGradient(
-                    colors = listOf(glassTopLeft, glassBottomRight),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height)
-                )
-                val auroraWash = Brush.radialGradient(
-                    colors = listOf(
-                        (if (model.urgency == TaskUrgency.OVERDUE && !model.isCompleted) waveColors.overdueColor else typeAccent)
-                            .copy(alpha = if (isHero) 0.14f else 0.08f),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width * 0.16f, size.height * 0.14f),
-                    radius = size.width * 0.65f
-                )
-                val rimBrush = Brush.linearGradient(
-                    colors = listOf(rimHighlight, borderBaseColor, rimTail),
-                    start = Offset.Zero,
-                    end = Offset(size.width, size.height)
-                )
-                val auraStroke = Stroke(width = if (isFocused) 6.dp.toPx() else if (isHero) 3.5.dp.toPx() else 2.2.dp.toPx())
-                val rimStroke = Stroke(width = if (isFocused) 1.5.dp.toPx() else if (isHero) 1.1.dp.toPx() else 0.9.dp.toPx())
-                val peekShift = (if (isPeak) -4.5.dp else 4.5.dp).toPx()
-                val peekInset = 8.dp.toPx()
-                val peekStroke = Stroke(width = 0.85.dp.toPx())
-                val claspHaloR = 4.8.dp.toPx()
-                val claspCoreR = 2.4.dp.toPx()
-                val claspWhiteR = 1.dp.toPx()
+                val dockX = size.width * beakFractionProvider().coerceIn(0.22f, 0.78f)
+                val anchorDotR = 2.dp.toPx()
 
                 onDrawBehind {
-                    // Subtle stacked glass card peek when 3+ simultaneous events share this deck
+                    // Subtle stacked pebble card peek when 3+ simultaneous events share this deck
                     if (model.extraStackedCount > 0) {
                         drawRoundRect(
-                            color = waveColors.cardSurface.copy(alpha = 0.72f),
+                            color = waveColors.cardSurface.copy(alpha = 0.70f),
                             topLeft = Offset(peekInset, peekShift),
                             size = Size(size.width - peekInset * 2f, size.height),
                             cornerRadius = corner
                         )
                         drawRoundRect(
-                            color = borderBaseColor.copy(alpha = 0.42f),
+                            color = borderColor.copy(alpha = 0.40f),
                             topLeft = Offset(peekInset, peekShift),
                             size = Size(size.width - peekInset * 2f, size.height),
                             cornerRadius = corner,
@@ -2995,39 +2997,19 @@ private fun SleekWaveNodeCard(
                         )
                     }
 
-                    // Soft tinted outer halo
+                    // Calm matte-silk pebble capsule surface
+                    drawRoundRect(color = surfaceFill, cornerRadius = corner)
+                    // Whisper-quiet top sheen for tactile depth
                     drawRoundRect(
-                        color = (if (model.urgency == TaskUrgency.OVERDUE && !model.isCompleted) waveColors.overdueColor else categoryColor)
-                            .copy(alpha = if (isFocused) 0.24f else if (isHero) 0.10f else 0.05f),
-                        cornerRadius = corner,
-                        style = auraStroke
+                        brush = innerSheenBrush,
+                        topLeft = Offset(innerInset, innerInset),
+                        size = Size(size.width - innerInset * 2f, size.height - innerInset * 2f),
+                        cornerRadius = innerCorner
                     )
-                    // Layered frosted glass surface + top-left corner aurora spotlight
-                    drawRoundRect(brush = fillBrush, cornerRadius = corner)
-                    drawRoundRect(brush = auroraWash, cornerRadius = corner)
-                    // Beveled specular gradient rim border
-                    drawRoundRect(brush = rimBrush, cornerRadius = corner, style = rimStroke)
-
-                    // Delicate glowing docking rim accent + magnetic clasp bead where tether docks
-                    val arcHalfW = 14.dp.toPx().coerceAtMost(size.width * 0.22f)
-                    val rimStartX = (dockX - arcHalfW).coerceAtLeast(radius)
-                    val rimEndX = (dockX + arcHalfW).coerceAtMost(size.width - radius)
-                    if (rimEndX > rimStartX) {
-                        drawLine(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(Color.Transparent, typeAccent.copy(alpha = 0.72f), Color.Transparent),
-                                startX = rimStartX,
-                                endX = rimEndX
-                            ),
-                            start = Offset(rimStartX, dockY),
-                            end = Offset(rimEndX, dockY),
-                            strokeWidth = 1.8.dp.toPx(),
-                            cap = StrokeCap.Round
-                        )
-                    }
-                    drawCircle(color = typeAccent.copy(alpha = 0.34f), radius = claspHaloR, center = Offset(dockX, dockY))
-                    drawCircle(color = typeAccent, radius = claspCoreR, center = Offset(dockX, dockY))
-                    drawCircle(color = Color.White, radius = claspWhiteR, center = Offset(dockX, dockY))
+                    // Refined crisp hairline rim
+                    drawRoundRect(color = borderColor, cornerRadius = corner, style = borderStroke)
+                    // Quiet minimalist tether anchor dot on rim
+                    drawCircle(color = typeAccent.copy(alpha = 0.78f), radius = anchorDotR, center = Offset(dockX, dockY))
                 }
             }
             .combinedClickable(
@@ -3037,137 +3019,97 @@ private fun SleekWaveNodeCard(
                 onLongClick = onLongClick
             )
             .padding(
-                horizontal = if (isCompact) 8.dp else 10.dp,
-                vertical = if (isCompactTier) 5.dp else if (isCompact) 5.dp else 7.dp
+                start = if (isCompact) 11.dp else 13.dp,
+                end = if (isCompact) 8.dp else 9.dp,
+                top = if (isCompact || isCompactTier) 5.dp else 7.dp,
+                bottom = if (isCompact || isCompactTier) 5.dp else 7.dp
             )
     ) {
-        Column(
+        Row(
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Row 1: Frosted semantic time capsule + (+N stack pill) + sleek circular check
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            // Left content column: clean 3-tier breathable typography (zero noisy inner pill boxes!)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize(),
+                verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(typeAccent.copy(alpha = if (isCompactTier) 0.09f else 0.14f))
-                            .padding(horizontal = 5.dp, vertical = 1.5.dp)
-                    ) {
-                        Canvas(modifier = Modifier.size(5.dp)) {
-                            if (model.isStart) drawCircle(color = typeAccent)
-                            else drawPath(path = diamondPath(center, size.minDimension / 2f), color = typeAccent)
-                        }
-                        Text(
-                            text = model.timeClockOnly,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = if (isCompact || isCompactTier) 10.sp else 11.sp,
-                                lineHeight = 12.sp,
-                                letterSpacing = (-0.3).sp
-                            ),
-                            fontWeight = FontWeight.Bold,
-                            color = typeAccent,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Text(
-                            text = if (model.isStart) "始" else "止",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 10.sp),
-                            color = typeAccent.copy(alpha = 0.82f),
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    if (model.isPaired && !(isCompact && model.extraStackedCount > 0)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Link,
-                            contentDescription = "起止相连",
-                            tint = categoryColor.copy(alpha = 0.85f),
-                            modifier = Modifier.size(10.dp)
-                        )
-                    }
-                }
-
+                // Row 1: Semantic micro-dot + crisp monospace clock + subtle type char + optional link / +N
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    Canvas(modifier = Modifier.size(5.dp)) {
+                        if (model.isStart) drawCircle(color = typeAccent)
+                        else drawPath(path = diamondPath(center, size.minDimension / 2f), color = typeAccent)
+                    }
+                    Text(
+                        text = model.timeClockOnly,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = if (isCompact || isCompactTier) 10.sp else 11.sp,
+                            lineHeight = 12.sp,
+                            letterSpacing = (-0.3).sp
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        color = typeAccent,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = if (model.isStart) "始" else "止",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, lineHeight = 10.sp),
+                        color = typeAccent.copy(alpha = 0.72f),
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (model.isPaired && model.extraStackedCount == 0) {
+                        Icon(
+                            imageVector = Icons.Rounded.Link,
+                            contentDescription = "起止相连",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                            modifier = Modifier.size(9.5.dp)
+                        )
+                    }
                     if (model.extraStackedCount > 0) {
                         Surface(
                             onClick = onOpenCluster,
                             shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                         ) {
                             Text(
                                 text = "+${model.extraStackedCount}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
-                                fontWeight = FontWeight.Black,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                                fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 1.dp)
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.5.dp)
                             )
                         }
                     }
-
-                    Surface(
-                        onClick = onToggleComplete,
-                        shape = CircleShape,
-                        color = checkFillColor,
-                        border = BorderStroke(
-                            width = 1.25.dp,
-                            color = if (model.isCompleted) waveColors.startNodeColor else categoryColor.copy(alpha = 0.60f)
-                        ),
-                        modifier = Modifier.size(if (isCompact || isCompactTier) 15.dp else 16.5.dp)
-                    ) {
-                        if (model.isCompleted) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "已完成",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(10.dp)
-                                )
-                            }
-                        }
-                    }
                 }
-            }
 
-            // Row 2: Crisp bold title
-            Text(
-                text = model.title,
-                style = MaterialTheme.typography.titleSmall.copy(
-                    fontSize = when {
-                        isCompact || isCompactTier -> 11.5.sp
-                        isHero -> 13.sp
-                        else -> 12.2.sp
-                    },
-                    lineHeight = if (isHero) 15.5.sp else 14.sp
-                ),
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textDecoration = if (model.isCompleted) TextDecoration.LineThrough else TextDecoration.None
-            )
+                // Row 2: Crisp readable title
+                Text(
+                    text = model.title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = if (isCompact || isCompactTier) 11.5.sp else 12.5.sp,
+                        lineHeight = 15.sp
+                    ),
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textDecoration = if (model.isCompleted) TextDecoration.LineThrough else TextDecoration.None
+                )
 
-            // Row 3: Live countdown + category dot OR Hero subtask progress bar
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                // Row 3: Calm countdown + quiet category tag
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = model.countdownText,
@@ -3175,70 +3117,146 @@ private fun SleekWaveNodeCard(
                             fontSize = if (isCompact || isCompactTier) 8.5.sp else 9.sp
                         ),
                         fontWeight = if (model.urgency == TaskUrgency.OVERDUE || model.urgency == TaskUrgency.CRITICAL) {
-                            FontWeight.Bold
+                            FontWeight.SemiBold
                         } else {
-                            FontWeight.Medium
+                            FontWeight.Normal
                         },
                         color = urgencyColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-
-                    Spacer(modifier = Modifier.width(4.dp))
-
-                    if (model.totalSubtasks > 0) {
-                        Text(
-                            text = "${model.completedSubtasks}/${model.totalSubtasks}",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 8.5.sp
-                            ),
-                            fontWeight = FontWeight.Bold,
-                            color = categoryColor
-                        )
-                    } else if (model.categoryName != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(4.5.dp)
-                                    .clip(CircleShape)
-                                    .background(categoryColor.copy(alpha = 0.85f))
-                            )
-                            Text(
-                                text = model.categoryName,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = if (isCompact || isCompactTier) 8.5.sp else 9.sp
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f),
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-
-                // Sleek integrated mini subtask progress filament on Hero cards with subtasks
-                if (isHero && model.totalSubtasks > 0 && !isCompact) {
-                    val progress = (model.completedSubtasks.toFloat() / model.totalSubtasks.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.5.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(categoryColor.copy(alpha = 0.16f))
-                    ) {
+                    if (model.categoryName != null) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(progress.coerceAtLeast(0.06f))
-                                .height(2.5.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(categoryColor.copy(alpha = 0.88f))
+                                .size(3.5.dp)
+                                .clip(CircleShape)
+                                .background(categoryColor.copy(alpha = 0.78f))
+                        )
+                        Text(
+                            text = model.categoryName,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = if (isCompact || isCompactTier) 8.5.sp else 9.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f),
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
+            }
+
+            // Right concentric circular medallion: interactive completion ring + live circular subtask progress!
+            CircularCardMedallion(
+                isCompleted = model.isCompleted,
+                completedSubtasks = model.completedSubtasks,
+                totalSubtasks = model.totalSubtasks,
+                categoryColor = categoryColor,
+                typeAccent = typeAccent,
+                completedColor = waveColors.startNodeColor,
+                sizeDp = if (isCompact || isCompactTier) 23.dp else 26.dp,
+                onClick = onToggleComplete
+            )
+        }
+    }
+}
+
+/**
+ * Refined concentric circular completion & subtask-progress ring medallion
+ * nestled harmoniously inside the rounded end of a pebble capsule card.
+ */
+@Composable
+private fun CircularCardMedallion(
+    isCompleted: Boolean,
+    completedSubtasks: Int,
+    totalSubtasks: Int,
+    categoryColor: Color,
+    typeAccent: Color,
+    completedColor: Color,
+    sizeDp: Dp,
+    onClick: () -> Unit
+) {
+    val hasSubtasks = totalSubtasks > 0 && !isCompleted
+    val progress = if (totalSubtasks > 0) (completedSubtasks.toFloat() / totalSubtasks.toFloat()).coerceIn(0f, 1f) else 0f
+    val fillColor by animateColorAsState(
+        targetValue = if (isCompleted) completedColor else categoryColor.copy(alpha = 0.08f),
+        animationSpec = tween(180),
+        label = "medallion_fill"
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(sizeDp)
+            .clip(CircleShape)
+            .background(fillColor)
+            .clickable(onClick = onClick)
+    ) {
+        if (isCompleted) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = "已完成",
+                tint = Color.White,
+                modifier = Modifier.size(sizeDp * 0.54f)
+            )
+        } else {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokeW = 1.6.dp.toPx()
+                val inset = strokeW * 0.5f + 0.5.dp.toPx()
+                val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+                val topLeft = Offset(inset, inset)
+                if (hasSubtasks) {
+                    drawArc(
+                        color = categoryColor.copy(alpha = 0.22f),
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                    )
+                    if (progress > 0f) {
+                        drawArc(
+                            color = categoryColor.copy(alpha = 0.90f),
+                            startAngle = -90f,
+                            sweepAngle = 360f * progress,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = arcSize,
+                            style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                        )
+                    }
+                } else {
+                    drawArc(
+                        color = categoryColor.copy(alpha = 0.48f),
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = 1.3.dp.toPx())
+                    )
+                    drawCircle(
+                        color = typeAccent.copy(alpha = 0.52f),
+                        radius = 2.4.dp.toPx(),
+                        center = center
+                    )
+                }
+            }
+            if (hasSubtasks) {
+                Text(
+                    text = "$completedSubtasks/$totalSubtasks",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 7.5.sp,
+                        lineHeight = 8.sp,
+                        letterSpacing = (-0.4).sp
+                    ),
+                    fontWeight = FontWeight.Bold,
+                    color = categoryColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }
