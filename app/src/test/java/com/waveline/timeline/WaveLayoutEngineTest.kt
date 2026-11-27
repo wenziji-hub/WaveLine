@@ -264,4 +264,61 @@ class WaveLayoutEngineTest {
             assertEquals(expectedY, y, 0.01f)
         }
     }
+
+    @Test
+    fun nestedAndInterleavingSpans_routeWithoutCrossings() {
+        val inner = TaskWithDetails(
+            task = TimelineTaskEntity(
+                id = 301L,
+                title = "内部短任务",
+                startTimeMillis = baseNow + 2 * hour,
+                deadlineMillis = baseNow + 4 * hour
+            ),
+            category = workCat
+        )
+        val interleaver = TaskWithDetails(
+            task = TimelineTaskEntity(
+                id = 302L,
+                title = "交错任务",
+                startTimeMillis = baseNow + 3 * hour,
+                deadlineMillis = baseNow + 7 * hour
+            ),
+            category = studyCat
+        )
+        val outer = TaskWithDetails(
+            task = TimelineTaskEntity(
+                id = 303L,
+                title = "外层包裹任务",
+                startTimeMillis = baseNow + 1 * hour,
+                deadlineMillis = baseNow + 6 * hour
+            ),
+            category = workCat
+        )
+
+        val layout = WaveLayoutEngine.buildLayout(
+            tasks = listOf(inner, interleaver, outer),
+            nowMillis = baseNow,
+            layoutMode = TimelineLayoutMode.PEAK_TROUGH,
+            timeScale = TimeScale.DAY,
+            selectedCategoryId = null,
+            isolateCategory = false,
+            showCompleted = true
+        )
+
+        val innerArc = layout.spanArcs.first { it.taskId == 301L }
+        val interArc = layout.spanArcs.first { it.taskId == 302L }
+        val outerArc = layout.spanArcs.first { it.taskId == 303L }
+
+        // Interleaving pair (inner & interleaver) MUST be routed to opposite skies (even vs odd laneIndex)!
+        assertTrue(
+            "Interleaving arcs must use opposite sides to prevent crossing",
+            (innerArc.laneIndex % 2) != (interArc.laneIndex % 2)
+        )
+        // Outer encloses inner AND interleaves interleaver -> must take the same side as inner on a HIGHER outer track!
+        assertEquals(innerArc.laneIndex % 2, outerArc.laneIndex % 2)
+        assertTrue(
+            "Enclosing outer arc must fly on a higher track than inner arc",
+            (outerArc.laneIndex / 2) > (innerArc.laneIndex / 2)
+        )
+    }
 }
