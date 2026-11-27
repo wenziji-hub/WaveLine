@@ -1,0 +1,734 @@
+package com.waveline.timeline.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FilterAlt
+import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Waves
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.waveline.timeline.domain.layout.WaveLayoutEngine
+import com.waveline.timeline.domain.model.TimeScale
+import com.waveline.timeline.domain.model.TimelineLayoutMode
+import com.waveline.timeline.domain.model.WaveCurveStyle
+import com.waveline.timeline.ui.components.WaveTimelineView
+import com.waveline.timeline.ui.state.TimelineUiState
+import com.waveline.timeline.ui.theme.LocalWaveLineColors
+import kotlinx.coroutines.flow.SharedFlow
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+@Composable
+fun TimelineScreen(
+    uiState: TimelineUiState,
+    scrollToNowSignal: SharedFlow<Unit>,
+    onSelectCategory: (Long?) -> Unit,
+    onToggleIsolateCategory: (Boolean) -> Unit,
+    onSelectCurveStyle: (WaveCurveStyle) -> Unit,
+    onToggleLayoutMode: (TimelineLayoutMode) -> Unit,
+    onSelectTimeScale: (TimeScale) -> Unit,
+    onToggleShowCompleted: (Boolean) -> Unit,
+    onScrollToNow: () -> Unit,
+    onOpenTaskDetail: (Long) -> Unit,
+    onToggleFocusTask: (Long) -> Unit,
+    onClearFocusTask: () -> Unit,
+    onToggleTaskComplete: (Long, Boolean) -> Unit,
+    onAddNewTask: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val waveColors = LocalWaveLineColors.current
+    val prefs = uiState.preferences
+
+    var showStylePicker by remember { mutableStateOf(false) }
+    var showViewControls by remember { mutableStateOf(false) }
+
+    val todayShort = remember(uiState.nowMillis) {
+        val z = Instant.ofEpochMilli(uiState.nowMillis).atZone(ZoneId.systemDefault())
+        z.format(DateTimeFormatter.ofPattern("M/d", Locale.CHINA))
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(waveColors.canvasBackgroundTop)
+            .statusBarsPadding()
+    ) {
+        // 1. Ultra-compact Editorial Top Header (gives maximum breathing room to the Wave Stage!)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                // Brand + live micro status
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "曲流",
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp),
+                        fontWeight = FontWeight.Black,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = todayShort,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (uiState.stats.overdueCount > 0) {
+                        TinyAlertBadge("逾期 ${uiState.stats.overdueCount}", waveColors.overdueColor)
+                    } else if (uiState.stats.urgentCount > 0) {
+                        TinyAlertBadge("紧急 ${uiState.stats.urgentCount}", waveColors.deadlineNodeColor)
+                    } else if (uiState.stats.inProgressCount > 0) {
+                        TinyAlertBadge("进行中 ${uiState.stats.inProgressCount}", waveColors.inProgressColor)
+                    }
+                }
+
+                // Minimal, self-explanatory tactile action pills
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Curve Style selector pill with tiny live curve icon
+                    Surface(
+                        onClick = {
+                            showStylePicker = !showStylePicker
+                            if (showStylePicker) showViewControls = false
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (showStylePicker) waveColors.dockSurface else waveColors.cardSurface.copy(alpha = 0.88f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (showStylePicker) waveColors.dockSurface else waveColors.cardBorder.copy(alpha = 0.8f)
+                        )
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            MiniCurveGlyph(
+                                style = prefs.curveStyle,
+                                color = if (showStylePicker) waveColors.dockActionBg else MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = prefs.curveStyle.displayName,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (showStylePicker) waveColors.dockActiveFg else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    // Jump to NOW pill
+                    Surface(
+                        onClick = onScrollToNow,
+                        shape = RoundedCornerShape(999.dp),
+                        color = waveColors.nowBeaconColor.copy(alpha = 0.12f)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MyLocation,
+                                contentDescription = "回到此刻",
+                                tint = waveColors.nowBeaconColor,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "此刻",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = waveColors.nowBeaconColor
+                            )
+                        }
+                    }
+
+                    // Explicit View Settings pill (replaces old cryptic eye icon)
+                    Surface(
+                        onClick = {
+                            showViewControls = !showViewControls
+                            if (showViewControls) showStylePicker = false
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (showViewControls) waveColors.dockSurface else waveColors.cardSurface.copy(alpha = 0.88f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (showViewControls) waveColors.dockSurface else waveColors.cardBorder.copy(alpha = 0.8f)
+                        )
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = "视图控制",
+                                tint = if (showViewControls) waveColors.dockActiveFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "视图",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (showViewControls) waveColors.dockActiveFg else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Expandable 5-Style Curve Gallery
+            AnimatedVisibility(
+                visible = showStylePicker,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = waveColors.cardSurface.copy(alpha = 0.96f),
+                    border = BorderStroke(1.dp, waveColors.cardBorder),
+                    shadowElevation = 4.dp
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "切换曲线形态",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            WaveCurveStyle.entries.forEach { style ->
+                                CurveStylePreviewChip(
+                                    style = style,
+                                    selected = prefs.curveStyle == style,
+                                    onClick = { onSelectCurveStyle(style) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Expandable View Controls
+            AnimatedVisibility(
+                visible = showViewControls,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = waveColors.cardSurface.copy(alpha = 0.96f),
+                    border = BorderStroke(1.dp, waveColors.cardBorder),
+                    shadowElevation = 4.dp
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                onClick = { onToggleShowCompleted(!prefs.showCompletedOnTimeline) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (prefs.showCompletedOnTimeline) {
+                                    waveColors.startNodeColor.copy(alpha = 0.14f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (prefs.showCompletedOnTimeline) waveColors.startNodeColor else Color.Transparent
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = if (prefs.showCompletedOnTimeline) waveColors.startNodeColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = if (prefs.showCompletedOnTimeline) "已完成：显示" else "已完成：隐藏",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (prefs.showCompletedOnTimeline) waveColors.startNodeColor else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            val isProportional = prefs.layoutMode == TimelineLayoutMode.PROPORTIONAL
+                            Surface(
+                                onClick = {
+                                    onToggleLayoutMode(
+                                        if (isProportional) TimelineLayoutMode.PEAK_TROUGH
+                                        else TimelineLayoutMode.PROPORTIONAL
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isProportional) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isProportional) MaterialTheme.colorScheme.primary else Color.Transparent
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Straighten,
+                                        contentDescription = null,
+                                        tint = if (isProportional) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "排布：${prefs.layoutMode.label}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isProportional) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(visible = prefs.layoutMode == TimelineLayoutMode.PROPORTIONAL) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "刻度比例：",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                TimeScale.entries.forEach { scale ->
+                                    val selected = prefs.timeScale == scale
+                                    Surface(
+                                        onClick = { onSelectTimeScale(scale) },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+                                    ) {
+                                        Text(
+                                            text = scale.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Borderless Editorial Ink-Dot Category Rail (clean, minimal, modern!)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                EditorialCategoryTab(
+                    selected = uiState.selectedCategoryId == null,
+                    label = "全部",
+                    dotColor = MaterialTheme.colorScheme.primary,
+                    onClick = { onSelectCategory(null) }
+                )
+
+                uiState.categories.forEach { category ->
+                    EditorialCategoryTab(
+                        selected = uiState.selectedCategoryId == category.id,
+                        label = category.name,
+                        dotColor = Color(category.colorHex),
+                        onClick = { onSelectCategory(category.id) }
+                    )
+                }
+
+                if (uiState.selectedCategoryId != null) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Surface(
+                        onClick = { onToggleIsolateCategory(!prefs.filterIsolateCategory) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FilterAlt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = if (prefs.filterIsolateCategory) "仅看此类" else "高亮此类",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Focused task indicator banner
+        AnimatedVisibility(visible = uiState.focusedTaskId != null) {
+            val focusedTitle = uiState.allTimelineTasks
+                .firstOrNull { it.task.id == uiState.focusedTaskId }
+                ?.task?.title
+                ?: "已选事项"
+
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onClearFocusTask)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "聚焦弧线：「$focusedTitle」 · 点击恢复全局",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "退出聚焦",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        // 2. Main Kinetic Wave Stage (fills 100% of remaining clean space above the separate Island Dock!)
+        if (uiState.layout.nodes.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(64.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Waves,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (uiState.selectedCategoryId != null) {
+                            "该分类下暂无显示的时间节点"
+                        } else {
+                            "在波浪曲线上种下第一个节点"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "支持单独记录开始时间、单独记录截止 DDL，或同时设置起止时间自动生成彩色连接弧。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Button(
+                        onClick = onAddNewTask,
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("记录时间节点")
+                    }
+                }
+            }
+        } else {
+            WaveTimelineView(
+                layout = uiState.layout,
+                curveStyle = prefs.curveStyle,
+                nowMillis = uiState.nowMillis,
+                focusedTaskId = uiState.focusedTaskId,
+                scrollToNowSignal = scrollToNowSignal,
+                onNodeClick = onOpenTaskDetail,
+                onNodeFocusToggle = onToggleFocusTask,
+                onToggleComplete = onToggleTaskComplete,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniCurveGlyph(
+    style: WaveCurveStyle,
+    color: Color
+) {
+    Canvas(modifier = Modifier.size(width = 18.dp, height = 10.dp)) {
+        val midY = size.height * 0.5f
+        val amp = size.height * 0.42f
+        val path = Path()
+        val samples = 18
+        for (i in 0..samples) {
+            val t = i.toFloat() / samples
+            val x = t * size.width
+            val y = midY + amp * WaveLayoutEngine.normalizedWaveFactor(t * 2.0, style)
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
+        )
+    }
+}
+
+@Composable
+private fun CurveStylePreviewChip(
+    style: WaveCurveStyle,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val waveColors = LocalWaveLineColors.current
+    val primary = MaterialTheme.colorScheme.primary
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(
+            width = if (selected) 1.6.dp else 1.dp,
+            color = if (selected) primary else waveColors.cardBorder
+        )
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .width(84.dp)
+                .padding(horizontal = 8.dp, vertical = 8.dp)
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(20.dp)
+            ) {
+                val midY = size.height * 0.5f
+                val amp = size.height * 0.36f
+                val path = Path()
+                val samples = 36
+                for (i in 0..samples) {
+                    val t = i.toFloat() / samples
+                    val x = t * size.width
+                    val y = midY + amp * WaveLayoutEngine.normalizedWaveFactor(t * 2.5, style)
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawPath(
+                    path = path,
+                    brush = Brush.horizontalGradient(
+                        listOf(waveColors.waveBaseStart, waveColors.waveBaseEnd)
+                    ),
+                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                )
+                if (style == WaveCurveStyle.HORIZON_ARC) {
+                    val arch = Path().apply {
+                        moveTo(size.width * 0.2f, midY)
+                        quadraticTo(size.width * 0.5f, 1f, size.width * 0.8f, midY)
+                    }
+                    drawPath(
+                        path = arch,
+                        color = waveColors.startNodeColor,
+                        style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+            }
+            Text(
+                text = style.displayName,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) primary else MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun EditorialCategoryTab(
+    selected: Boolean,
+    label: String,
+    dotColor: Color,
+    onClick: () -> Unit
+) {
+    val waveColors = LocalWaveLineColors.current
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) waveColors.dockSurface else Color.Transparent,
+        animationSpec = tween(200),
+        label = "cat_tab_bg"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) waveColors.dockActiveFg else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(200),
+        label = "cat_tab_fg"
+    )
+
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = bgColor,
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = textColor
+            )
+        }
+    }
+}
+
+@Composable
+private fun TinyAlertBadge(label: String, color: Color) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = color.copy(alpha = 0.14f)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = color,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+        )
+    }
+}

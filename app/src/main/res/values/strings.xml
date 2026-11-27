@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">曲流时间线</string>
+    <string name="channel_start_name">开始时间提醒</string>
+    <string name="channel_start_desc">当事项即将到达开始时间时发送提醒</string>
+    <string name="channel_deadline_name">截止时间提醒 (DDL)</string>
+    <string name="channel_deadline_desc">当事项即将到达截止时间时发送高优先级提醒</string>
+</resources>
