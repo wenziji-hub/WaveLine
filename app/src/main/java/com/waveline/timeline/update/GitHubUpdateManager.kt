@@ -73,24 +73,118 @@ class GitHubUpdateManager(private val context: Context) {
                         message = "仓库 $owner/$repo 暂未发布正式 Release，请先在 GitHub Releases 上传新版 APK",
                         fallbackUrl = releasesWebUrl
                     )
-                    403 -> CheckResult.Failure(
-                        message = "GitHub API 访问频率受限，请稍后重试或前往网页版查看",
-                        fallbackUrl = releasesWebUrl
-                    )
-                    else -> CheckResult.Failure(
-                        message = "获取更新失败（HTTP $code），请检查仓库是否为公开仓库",
-                        fallbackUrl = releasesWebUrl
-                    )
+                    403, 429 -> {
+                        // Automatically fall back to GitHub web redirect + expanded_assets (zero API rate limit!)
+                        checkLatestViaWebFallback(owner, repo, releasesWebUrl, currentVersionName)
+                            ?: CheckResult.Failure(
+                                message = "GitHub API 访问频率受限，请稍后重试或前往网页版查看",
+                                fallbackUrl = releasesWebUrl
+                            )
+                    }
+                    else -> {
+                        checkLatestViaWebFallback(owner, repo, releasesWebUrl, currentVersionName)
+                            ?: CheckResult.Failure(
+                                message = "获取更新失败（HTTP $code），请检查仓库是否为公开仓库",
+                                fallbackUrl = releasesWebUrl
+                            )
+                    }
                 }
             } finally {
                 conn.disconnect()
             }
         } catch (e: Exception) {
-            CheckResult.Failure(
-                message = "连接 GitHub 失败：${e.localizedMessage ?: "网络不可达"}",
-                fallbackUrl = releasesWebUrl
-            )
+            checkLatestViaWebFallback(owner, repo, releasesWebUrl, currentVersionName)
+                ?: CheckResult.Failure(
+                    message = "连接 GitHub 失败：${e.localizedMessage ?: "网络不可达"}",
+                    fallbackUrl = releasesWebUrl
+                )
         }
+    }
+
+    /**
+     * Rate-limit-free fallback when api.github.com returns HTTP 403/429 (common on shared VPN IPs):
+     * 1) Follows the 302 redirect on `github.com/{owner}/{repo}/releases/latest` -> extracts exact tag `/releases/tag/{tag}`
+     * 2) Fetches `github.com/{owner}/{repo}/releases/expanded_assets/{tag}` -> extracts the `.apk` download link
+     */
+    private fun checkLatestViaWebFallback(
+        owner: String,
+        repo: String,
+        releasesWebUrl: String,
+        currentVersionName: String
+    ): CheckResult? {
+        return runCatching {
+            val latestWebUrl = "https://github.com/$owner/$repo/releases/latest"
+            val conn = (URL(latestWebUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                setRequestProperty("User-Agent", "WaveLine-Android/$currentVersionName")
+            }
+            val tagName = try {
+                val code = conn.responseCode
+                val location = conn.getHeaderField("Location").orEmpty()
+                if (code in listOf(301, 302, 303, 307, 308) && location.contains("/releases/tag/")) {
+                    location.substringAfter("/releases/tag/").substringBefore("?").substringBefore("#").trim()
+                } else {
+                    null
+                }
+            } finally {
+                conn.disconnect()
+            } ?: return null
+
+            if (tagName.isBlank()) return null
+            if (!VersionComparator.isNewer(tagName, currentVersionName)) {
+                return CheckResult.AlreadyLatest(tagName)
+            }
+
+            // Extract exact APK asset href from GitHub's lightweight expanded_assets HTML fragment
+            val assetsUrl = "https://github.com/$owner/$repo/releases/expanded_assets/$tagName"
+            val assetsHtml = (URL(assetsUrl).openConnection() as HttpURLConnection).run {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                setRequestProperty("User-Agent", "WaveLine-Android/$currentVersionName")
+                try {
+                    if (responseCode == 200) inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } else ""
+                } finally {
+                    disconnect()
+                }
+            }
+
+            val apkHref = extractApkHrefFromHtml(assetsHtml, owner, repo, tagName)
+            val apkName = apkHref?.substringAfterLast("/") ?: "WaveLine-$tagName.apk"
+            val apkUrl = apkHref?.let {
+                if (it.startsWith("http", ignoreCase = true)) it else "https://github.com$it"
+            } ?: "https://github.com/$owner/$repo/releases/download/$tagName/$apkName"
+
+            val release = RemoteReleaseInfo(
+                tagName = tagName,
+                versionName = VersionComparator.extractDisplayVersion(tagName),
+                releaseTitle = "曲流时间线 WaveLine $tagName",
+                changelog = "检测到新版本 $tagName（已自动通过无 API 限流通道获取），请点击立即更新体验最新优化与修复。",
+                htmlUrl = "https://github.com/$owner/$repo/releases/tag/$tagName",
+                publishedDateLabel = "",
+                apkName = apkName,
+                apkDownloadUrl = apkUrl,
+                apkSizeBytes = 0L,
+                isMandatory = true
+            )
+            CheckResult.NewVersion(release)
+        }.getOrNull()
+    }
+
+    internal fun extractApkHrefFromHtml(
+        html: String,
+        owner: String,
+        repo: String,
+        tagName: String
+    ): String? {
+        if (html.isBlank()) return null
+        val regex = Regex("""href="([^"]*/releases/download/[^"]+\.apk)"""", RegexOption.IGNORE_CASE)
+        val matches = regex.findAll(html).map { it.groupValues[1] }.toList()
+        return matches.firstOrNull { !it.contains("unsigned", ignoreCase = true) }
+            ?: matches.firstOrNull()
     }
 
     suspend fun downloadApk(
