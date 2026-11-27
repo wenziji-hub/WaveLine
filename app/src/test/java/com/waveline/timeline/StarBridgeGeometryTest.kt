@@ -1312,4 +1312,139 @@ class StarBridgeGeometryTest {
         assertFalse("Long bridge 202 must remain in sky", resolved.first { it.arc.taskId == 202L }.isDemotedToTrack)
         assertFalse("Long bridge 203 must remain in sky", resolved.first { it.arc.taskId == 203L }.isDemotedToTrack)
     }
+
+    @Test
+    fun magneticRibbonCoupling_laminatesCloseSegmentsFlush_andPeelsSmoothlyWhenFar() {
+        val d = 3.0f
+        val centerY = 260f * d
+        val evalWave: (Float) -> Float = { centerY }
+        val tA = TaskWithDetails(TimelineTaskEntity(301L, "内桥", startTimeMillis = baseNow, deadlineMillis = baseNow + 2 * hourMs), workCat)
+        val tB = TaskWithDetails(TimelineTaskEntity(302L, "外桥", startTimeMillis = baseNow, deadlineMillis = baseNow + 4 * hourMs), studyCat)
+
+        // Case A: Shared-start concentric arches that climb closely together then widen cleanly apart
+        val arcsClose = listOf(
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(301L, tA, 100f, 360f, 0xFF38BDF8L, 0, false, 0f, false, false, bridgeSide = BridgeSide.UPPER, concentricTier = 0),
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(302L, tB, 100f, 480f, 0xFFA78BFAL, 1, false, 0f, false, false, bridgeSide = BridgeSide.UPPER, concentricTier = 1)
+        )
+        val resolvedClose = StarBridgeGeometry.resolveHorizontalRegularBridges(
+            regularArcs = arcsClose,
+            startPoints = mapOf(301L to GeoPoint(100f * d, centerY), 302L to GeoPoint(100f * d, centerY)),
+            endPoints = mapOf(301L to GeoPoint(360f * d, centerY), 302L to GeoPoint(480f * d, centerY)),
+            centerYPx = centerY,
+            spineMaxExcursionPx = 4f * d,
+            minArchHeightPx = 24f * d,
+            maxArchHeightPx = 88f * d,
+            minTierGapPx = 14f * d,
+            baseShoulderPx = 42f * d,
+            minShoulderPx = 14f * d,
+            intermediateNodes = emptyList(),
+            densityScale = d,
+            nowMillis = baseNow - hourMs
+        )
+        val bInner = resolvedClose.first { it.arc.taskId == 301L }
+        val bOuter = resolvedClose.first { it.arc.taskId == 302L }
+        assertFalse("Inner concentric arch should stay in sky and laminate", bInner.isDemotedToTrack)
+        assertFalse("Outer concentric arch should stay in sky and laminate", bOuter.isDemotedToTrack)
+        assertTrue("Close rising segments must trigger magnetic ribbon coupling", bInner.hasCoupledRibbon && bOuter.hasCoupledRibbon)
+
+        // Exact pin convergence at endpoints
+        assertEquals(centerY, StarBridgeGeometry.evalHorizontalBridgeY(bInner, bInner.sx, 1f, 7.5f * d, evalWave), 0.1f)
+        assertEquals(centerY, StarBridgeGeometry.evalHorizontalBridgeY(bOuter, bOuter.sx, 1f, 7.5f * d, evalWave), 0.1f)
+        assertEquals(centerY, StarBridgeGeometry.evalHorizontalBridgeY(bInner, bInner.ex, 1f, 7.5f * d, evalWave), 0.1f)
+        assertEquals(centerY, StarBridgeGeometry.evalHorizontalBridgeY(bOuter, bOuter.ex, 1f, 7.5f * d, evalWave), 0.1f)
+
+        // Flush mountain-wave-style lamination (~5.2dp pitch) along the close shared ascent (100+25dp .. 100+55dp)
+        val closeSampleX = 100f * d + 32f * d
+        val yInClose = StarBridgeGeometry.evalHorizontalBridgeY(bInner, closeSampleX, 1f, 7.5f * d, evalWave)
+        val yOutClose = StarBridgeGeometry.evalHorizontalBridgeY(bOuter, closeSampleX, 1f, 7.5f * d, evalWave)
+        val laminatedGapDp = (yInClose - yOutClose) / d
+        assertTrue(
+            "Close section must laminate cleanly around ~5.2dp pitch! actual=${laminatedGapDp}dp",
+            laminatedGapDp in 4.6f..6.0f
+        )
+
+        // Natural independent wide separation once arches diverge near inner's right half
+        val farSampleX = 310f * d
+        val yInFar = StarBridgeGeometry.evalHorizontalBridgeY(bInner, farSampleX, 1f, 7.5f * d, evalWave)
+        val yOutFar = StarBridgeGeometry.evalHorizontalBridgeY(bOuter, farSampleX, 1f, 7.5f * d, evalWave)
+        assertTrue("Far-apart section must return to natural wide separation (>20dp), got ${(yInFar - yOutFar) / d}dp", (yInFar - yOutFar) > 20f * d)
+
+        // Zero crossings and smooth C2 transitions across entire overlap
+        var prevYIn: Float? = null
+        var prevYOut: Float? = null
+        var x = bInner.sx + 4f * d
+        while (x <= bInner.ex - 4f * d) {
+            val yi = StarBridgeGeometry.evalHorizontalBridgeY(bInner, x, 1f, 7.5f * d, evalWave)
+            val yo = StarBridgeGeometry.evalHorizontalBridgeY(bOuter, x, 1f, 7.5f * d, evalWave)
+            assertTrue("Coupled ribbons must never cross at x=$x (yi=$yi, yo=$yo)", yo < yi - 0.5f)
+            if (prevYIn != null && prevYOut != null) {
+                assertTrue("Inner coupled curve jumped discontinuously", abs(yi - prevYIn) < 8f * d)
+                assertTrue("Outer coupled curve jumped discontinuously", abs(yo - prevYOut) < 8f * d)
+            }
+            prevYIn = yi
+            prevYOut = yo
+            x += 4f * d
+        }
+
+        // Case B: Strictly nested arches that NEVER approach within 21dp remain 100% untouched pure natural curves!
+        val arcsFar = listOf(
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(301L, tA, 220f, 320f, 0xFF38BDF8L, 0, false, 0f, false, false, bridgeSide = BridgeSide.UPPER, concentricTier = 0),
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(302L, tB, 0f, 540f, 0xFFA78BFAL, 1, false, 0f, false, false, bridgeSide = BridgeSide.UPPER, concentricTier = 2)
+        )
+        val resolvedFar = StarBridgeGeometry.resolveHorizontalRegularBridges(
+            regularArcs = arcsFar,
+            startPoints = mapOf(301L to GeoPoint(220f * d, centerY), 302L to GeoPoint(0f, centerY)),
+            endPoints = mapOf(301L to GeoPoint(320f * d, centerY), 302L to GeoPoint(540f * d, centerY)),
+            centerYPx = centerY,
+            spineMaxExcursionPx = 4f * d,
+            minArchHeightPx = 22f * d,
+            maxArchHeightPx = 92f * d,
+            minTierGapPx = 26f * d,
+            baseShoulderPx = 42f * d,
+            minShoulderPx = 14f * d,
+            intermediateNodes = emptyList(),
+            densityScale = d,
+            nowMillis = baseNow - hourMs
+        )
+        assertFalse("Well-separated inner arch should stay untouched (no ribbon coupling)", resolvedFar.first { it.arc.taskId == 301L }.hasCoupledRibbon)
+        assertFalse("Well-separated outer arch should stay untouched (no ribbon coupling)", resolvedFar.first { it.arc.taskId == 302L }.hasCoupledRibbon)
+    }
+
+    @Test
+    fun magneticRibbonCoupling_verticalSharedStart_laminatesAndClearsIntermediateCapsule() {
+        val d = 3.0f
+        val spineX = 112f * d
+        val evalWaveX: (Float) -> Float = { spineX }
+        val dummy = TaskWithDetails(TimelineTaskEntity(401L, "竖版贴合", startTimeMillis = baseNow, deadlineMillis = baseNow + 3 * hourMs), workCat)
+        val vArcs = listOf(
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(401L, dummy, 100f, 360f, 0xFF38BDF8L, 0, false, 0f, false, false),
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(402L, dummy, 100f, 480f, 0xFFA78BFAL, 1, false, 0f, false, false)
+        )
+        val capsule = NodeObstacle(spineX, 220f * d, 12f * d, 15f * d)
+        val vBridges = StarBridgeGeometry.resolveVerticalRegularBridges(
+            regularArcs = vArcs,
+            startPoints = mapOf(401L to GeoPoint(spineX, 100f * d), 402L to GeoPoint(spineX, 100f * d)),
+            endPoints = mapOf(401L to GeoPoint(spineX, 360f * d), 402L to GeoPoint(spineX, 480f * d)),
+            spineCenterXPx = spineX,
+            spineMaxExcursionPx = 3.5f * d,
+            minArchWidthPx = 22f * d,
+            maxArchWidthPx = 86f * d,
+            minTierGapPx = 14f * d,
+            baseShoulderPx = 38f * d,
+            minShoulderPx = 14f * d,
+            intermediateNodes = listOf(capsule),
+            densityScale = d
+        )
+        val innerV = vBridges.first { it.arc.taskId == 401L }
+        val outerV = vBridges.first { it.arc.taskId == 402L }
+        assertTrue("Vertical close shared-start bridges must couple cleanly", innerV.hasCoupledRibbon && outerV.hasCoupledRibbon)
+
+        val closeY = 100f * d + 32f * d
+        val gapDp = (StarBridgeGeometry.evalVerticalBridgeX(innerV, closeY, 1f, 7f * d, evalWaveX) -
+            StarBridgeGeometry.evalVerticalBridgeX(outerV, closeY, 1f, 7f * d, evalWaveX)) / d
+        assertTrue("Vertical laminated gap should lock cleanly near 5.2dp, got ${gapDp}dp", gapDp in 4.6f..6.0f)
+
+        val xAtCap = StarBridgeGeometry.evalVerticalBridgeX(innerV, capsule.y, 1f, 7f * d, evalWaveX)
+        assertTrue("Coupled vertical inner bridge must still clear intermediate capsule! x=$xAtCap", xAtCap < spineX - 12f * d - 2f * d)
+    }
 }

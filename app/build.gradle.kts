@@ -13,8 +13,8 @@ android {
         applicationId = "com.waveline.timeline"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "5.2.0"
+        versionCode = 18
+        versionName = "5.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

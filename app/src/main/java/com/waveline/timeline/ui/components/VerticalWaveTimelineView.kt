@@ -85,12 +85,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -887,7 +889,11 @@ fun VerticalWaveTimelineView(
                     laneStepPx = regularVLaneStepPx,
                     baseWaveX = ::evalWaveX
                 )
-                val samples = if (!bridge.isDemotedToTrack && horizonArchFactor > 0.99f) 20 else (bridge.arc.slotDistance * 8).coerceIn(16, 44)
+                val samples = when {
+                    bridge.hasCoupledRibbon && horizonArchFactor > 0.05f -> 36
+                    !bridge.isDemotedToTrack && horizonArchFactor > 0.99f -> 20
+                    else -> (bridge.arc.slotDistance * 8).coerceIn(16, 44)
+                }
                 val fullPath = buildFixedSampleVerticalPath(bridge.sy, bridge.ey, samples, ::arcX)
                 val arc = bridge.arc
                 val isActiveNow = arc.isInProgress && !arc.isDimmed && !arc.isCompleted
@@ -1331,9 +1337,22 @@ fun VerticalWaveTimelineView(
             }
         }
 
+        val haptic = LocalHapticFeedback.current
         val scratchPath = remember { Path() }
         val latestStage by rememberUpdatedState(stage)
+        val latestTimeColumns by rememberUpdatedState(timeColumns)
         val latestFocusedId by rememberUpdatedState(focusedTaskId)
+        val latestHorizonArchFactor by rememberUpdatedState(horizonArchFactor)
+        val latestStartOffsetPx by rememberUpdatedState(startOffsetPx)
+        val latestHalfWavePx by rememberUpdatedState(halfWavePx)
+        val latestSpineCenterXPx by rememberUpdatedState(spineCenterXPx)
+        val latestWaveAmplitudeXPx by rememberUpdatedState(waveAmplitudeXPx)
+        val latestPreviousStyle by rememberUpdatedState(previousStyle)
+        val latestCurveStyle by rememberUpdatedState(curveStyle)
+        val latestMorphProgress by rememberUpdatedState(morphProgress)
+        val latestOnNodeClick by rememberUpdatedState(onNodeClick)
+        val latestOnNodeFocusToggle by rememberUpdatedState(onNodeFocusToggle)
+        val latestOnOpenCluster by rememberUpdatedState(onOpenSimultaneousCluster)
 
         // Scrollable Vertical Curve Stage
         Box(
@@ -1376,73 +1395,126 @@ fun VerticalWaveTimelineView(
                     modifier = Modifier
                         .fillMaxSize()
                         .pointerInput(Unit) {
-                            detectTapGestures { tapOffset ->
+                            fun findHitVBridgeTaskId(offset: Offset, hitTol: Float): Long? {
                                 val s = latestStage
-                                val hitRadius = 28.dp.toPx()
-                                var bestIdx = -1
-                                var bestDist = Float.POSITIVE_INFINITY
-                                for (i in timeColumns.indices) {
-                                    val d = hypot(tapOffset.x - s.columnXsPx[i], tapOffset.y - s.columnYsPx[i])
-                                    if (d < bestDist) {
-                                        bestDist = d
-                                        bestIdx = i
-                                    }
-                                }
-                                if (bestIdx >= 0 && bestDist <= hitRadius) {
-                                    val col = timeColumns[bestIdx]
-                                    if (col.nodes.size >= 2) {
-                                        onOpenSimultaneousCluster(col)
-                                    } else {
-                                        onNodeClick(col.nodes.first().taskWithDetails.task.id)
-                                    }
-                                    return@detectTapGestures
-                                }
-
-                                val bridgeHitTol = 14.dp.toPx()
                                 val hitLong = s.resolvedPortals
                                     .mapNotNull { p ->
-                                        val startDist = if (tapOffset.y in p.sy..(p.sy + p.startTailLen + p.fadeTipPx)) {
-                                            abs(tapOffset.x - StarBridgeGeometry.evalQuarterArchVerticalPortalX(tapOffset.y, p.sy, p.sx, p.startLaneX, p.startTailLen, isStart = true))
+                                        val startDist = if (offset.y in p.sy..(p.sy + p.startTailLen + p.fadeTipPx)) {
+                                            abs(offset.x - StarBridgeGeometry.evalQuarterArchVerticalPortalX(offset.y, p.sy, p.sx, p.startLaneX, p.startTailLen, isStart = true))
                                         } else Float.POSITIVE_INFINITY
-                                        val endDist = if (tapOffset.y in (p.ey - p.endTailLen - p.fadeTipPx)..p.ey) {
-                                            abs(tapOffset.x - StarBridgeGeometry.evalQuarterArchVerticalPortalX(tapOffset.y, p.ey, p.ex, p.endLaneX, p.endTailLen, isStart = false))
+                                        val endDist = if (offset.y in (p.ey - p.endTailLen - p.fadeTipPx)..p.ey) {
+                                            abs(offset.x - StarBridgeGeometry.evalQuarterArchVerticalPortalX(offset.y, p.ey, p.ex, p.endLaneX, p.endTailLen, isStart = false))
                                         } else Float.POSITIVE_INFINITY
                                         val d = min(startDist, endDist)
-                                        if (d <= bridgeHitTol) p to d else null
+                                        if (d <= hitTol) p to d else null
                                     }
                                     .minByOrNull { it.second }
                                     ?.first
-                                if (hitLong != null) {
-                                    onNodeFocusToggle(hitLong.arc.taskId)
-                                    return@detectTapGestures
-                                }
+                                if (hitLong != null) return hitLong.arc.taskId
 
                                 val evalW: (Float) -> Float = { y ->
-                                    val u = WaveLayoutEngine.wavePhaseU(y, s.columnYsPx, startOffsetPx, halfWavePx)
-                                    WaveLayoutEngine.morphedWaveYForPhase(u, spineCenterXPx, waveAmplitudeXPx, previousStyle, curveStyle, morphProgress)
+                                    val u = WaveLayoutEngine.wavePhaseU(y, s.columnYsPx, latestStartOffsetPx, latestHalfWavePx)
+                                    WaveLayoutEngine.morphedWaveYForPhase(
+                                        u, latestSpineCenterXPx, latestWaveAmplitudeXPx, latestPreviousStyle, latestCurveStyle, latestMorphProgress
+                                    )
                                 }
-                                val hitRegular = s.resolvedBridges
+                                return s.resolvedBridges
                                     .mapNotNull { bridge ->
-                                        if (tapOffset.y in (bridge.sy - 10f)..(bridge.ey + 10f)) {
+                                        if (offset.y in (bridge.sy - 10f)..(bridge.ey + 10f)) {
                                             val wx = StarBridgeGeometry.evalVerticalBridgeX(
                                                 bridge = bridge,
-                                                y = tapOffset.y,
-                                                horizonArchFactor = horizonArchFactor,
+                                                y = offset.y,
+                                                horizonArchFactor = latestHorizonArchFactor,
                                                 laneStepPx = regularVLaneStepPx,
                                                 baseWaveX = evalW
                                             )
-                                            val d = abs(tapOffset.x - wx)
-                                            if (d <= bridgeHitTol) bridge to d else null
+                                            val d = abs(offset.x - wx)
+                                            if (d <= hitTol) bridge to d else null
                                         } else null
                                     }
                                     .minByOrNull { it.second }
                                     ?.first
-                                if (hitRegular != null) {
-                                    onNodeFocusToggle(hitRegular.arc.taskId)
-                                } else if (latestFocusedId != null) {
-                                    onNodeFocusToggle(latestFocusedId!!)
-                                }
+                                    ?.arc
+                                    ?.taskId
                             }
+
+                            detectTapGestures(
+                                onLongPress = { pressOffset ->
+                                    val s = latestStage
+                                    val cols = latestTimeColumns
+                                    val hitRadius = 32.dp.toPx()
+                                    var bestIdx = -1
+                                    var bestDist = Float.POSITIVE_INFINITY
+                                    for (i in cols.indices) {
+                                        val cx = s.columnXsPx.getOrNull(i) ?: continue
+                                        val cy = s.columnYsPx.getOrNull(i) ?: continue
+                                        val d = hypot(pressOffset.x - cx, pressOffset.y - cy)
+                                        if (d < bestDist) {
+                                            bestDist = d
+                                            bestIdx = i
+                                        }
+                                    }
+                                    if (bestIdx >= 0 && bestDist <= hitRadius) {
+                                        val col = cols[bestIdx]
+                                        val colY = s.columnYsPx.getOrElse(bestIdx) { pressOffset.y }
+                                        val targetNode = if (col.nodes.size >= 2) {
+                                            val topNode = col.nodes[0]
+                                            val bottomNode = col.nodes[1]
+                                            val pressedTop = pressOffset.y <= colY
+                                            val primary = if (pressedTop) topNode else bottomNode
+                                            val secondary = if (pressedTop) bottomNode else topNode
+                                            when {
+                                                primary.isPaired -> primary
+                                                secondary.isPaired -> secondary
+                                                else -> col.nodes.firstOrNull { it.isPaired } ?: primary
+                                            }
+                                        } else {
+                                            col.nodes.first()
+                                        }
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        latestOnNodeFocusToggle(targetNode.taskWithDetails.task.id)
+                                        return@detectTapGestures
+                                    }
+
+                                    val hitBridgeTask = findHitVBridgeTaskId(pressOffset, 16.dp.toPx())
+                                    if (hitBridgeTask != null) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        latestOnNodeFocusToggle(hitBridgeTask)
+                                    }
+                                },
+                                onTap = { tapOffset ->
+                                    val s = latestStage
+                                    val cols = latestTimeColumns
+                                    val hitRadius = 28.dp.toPx()
+                                    var bestIdx = -1
+                                    var bestDist = Float.POSITIVE_INFINITY
+                                    for (i in cols.indices) {
+                                        val cx = s.columnXsPx.getOrNull(i) ?: continue
+                                        val cy = s.columnYsPx.getOrNull(i) ?: continue
+                                        val d = hypot(tapOffset.x - cx, tapOffset.y - cy)
+                                        if (d < bestDist) {
+                                            bestDist = d
+                                            bestIdx = i
+                                        }
+                                    }
+                                    if (bestIdx >= 0 && bestDist <= hitRadius) {
+                                        val col = cols[bestIdx]
+                                        if (col.nodes.size >= 2) {
+                                            latestOnOpenCluster(col)
+                                        } else {
+                                            latestOnNodeClick(col.nodes.first().taskWithDetails.task.id)
+                                        }
+                                        return@detectTapGestures
+                                    }
+
+                                    val hitBridgeTask = findHitVBridgeTaskId(tapOffset, 14.dp.toPx())
+                                    if (hitBridgeTask != null) {
+                                        latestOnNodeFocusToggle(hitBridgeTask)
+                                    } else if (latestFocusedId != null) {
+                                        latestOnNodeFocusToggle(latestFocusedId!!)
+                                    }
+                                }
+                            )
                         }
                 ) {
                     val pulseProgress = pulseProgressState.value
@@ -1737,13 +1809,19 @@ private fun VerticalCardsLayer(
     onToggleComplete: (Long, Boolean) -> Unit,
     onOpenClusterByIndex: (Int) -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
     cardModels.forEach { item ->
         key(item.key) {
             when (item) {
                 is VerticalColumnCardModel.Single -> {
                     val m = item.data
                     val onClick = remember(m.taskId, onNodeClick) { { onNodeClick(m.taskId) } }
-                    val onLongClick = remember(m.taskId, onNodeFocusToggle) { { onNodeFocusToggle(m.taskId) } }
+                    val onLongClick = remember(m.taskId, onNodeFocusToggle, haptic) {
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onNodeFocusToggle(m.taskId)
+                        }
+                    }
                     val onToggle = remember(m.taskId, m.isCompleted, onToggleComplete) {
                         { onToggleComplete(m.taskId, m.isCompleted) }
                     }
@@ -2088,7 +2166,13 @@ private fun DrawScope.drawLuminousVerticalRainbowBridge(
 
     val blendStartCat = lerp(waveColors.startNodeColor, categoryColor, 0.50f)
     val blendCatEnd = lerp(categoryColor, waveColors.deadlineNodeColor, 0.48f)
-    val demotedScale = if (bridge.isDemotedToTrack && !isFocused) 0.78f else 1f
+    val isCoupledRibbon = bridge.hasCoupledRibbon && !bridge.isDemotedToTrack && !isFocused && horizonArchFactor > 0.45f
+    val demotedScale = when {
+        bridge.isDemotedToTrack && !isFocused -> 0.78f
+        isCoupledRibbon -> 0.91f
+        else -> 1f
+    }
+    val auraScale = if (isCoupledRibbon) 0.78f else demotedScale
 
     val outerAuraBrush = Brush.verticalGradient(
         colors = listOf(
@@ -2136,12 +2220,12 @@ private fun DrawScope.drawLuminousVerticalRainbowBridge(
             drawPath(
                 path = elapsedPath,
                 brush = outerAuraBrush,
-                style = Stroke(width = (if (isFocused) 20f else 14.5f * demotedScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                style = Stroke(width = (if (isFocused) 20f else 14.5f * auraScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
             drawPath(
                 path = elapsedPath,
                 brush = midGlowBrush,
-                style = Stroke(width = (if (isFocused) 11f else 8.2f * demotedScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                style = Stroke(width = (if (isFocused) 11f else 8.2f * auraScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
             drawPath(
                 path = elapsedPath,
@@ -2174,12 +2258,12 @@ private fun DrawScope.drawLuminousVerticalRainbowBridge(
         drawPath(
             path = cached.fullPath,
             brush = outerAuraBrush,
-            style = Stroke(width = (if (isFocused) 19f else 14f * demotedScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            style = Stroke(width = (if (isFocused) 19f else 14f * auraScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
         drawPath(
             path = cached.fullPath,
             brush = midGlowBrush,
-            style = Stroke(width = (if (isFocused) 10.5f else 7.8f * demotedScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            style = Stroke(width = (if (isFocused) 10.5f else 7.8f * auraScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
         drawPath(
             path = cached.fullPath,
