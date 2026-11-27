@@ -12,6 +12,7 @@ import com.waveline.timeline.domain.model.AppThemePalette
 import com.waveline.timeline.domain.model.ThemeMode
 import com.waveline.timeline.domain.model.TimeScale
 import com.waveline.timeline.domain.model.TimelineLayoutMode
+import com.waveline.timeline.domain.model.TimelineOrientationMode
 import com.waveline.timeline.domain.model.UserPreferences
 import com.waveline.timeline.domain.model.WaveCurveStyle
 import kotlinx.coroutines.flow.Flow
@@ -29,6 +30,7 @@ class UserPreferencesRepository(context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val THEME_PALETTE = stringPreferencesKey("theme_palette")
         val CURVE_STYLE = stringPreferencesKey("curve_style")
+        val ORIENTATION_MODE = stringPreferencesKey("orientation_mode")
         val LAYOUT_MODE = stringPreferencesKey("layout_mode")
         val TIME_SCALE = stringPreferencesKey("time_scale")
         val SHOW_COMPLETED = booleanPreferencesKey("show_completed")
@@ -50,6 +52,9 @@ class UserPreferencesRepository(context: Context) {
                 ?: AppThemePalette.AURORA,
             curveStyle = prefs[Keys.CURVE_STYLE]?.let { runCatching { WaveCurveStyle.valueOf(it) }.getOrNull() }
                 ?: WaveCurveStyle.HORIZON_ARC,
+            orientationMode = prefs[Keys.ORIENTATION_MODE]?.let {
+                runCatching { TimelineOrientationMode.valueOf(it) }.getOrNull()
+            } ?: TimelineOrientationMode.AUTO,
             layoutMode = prefs[Keys.LAYOUT_MODE]?.let { runCatching { TimelineLayoutMode.valueOf(it) }.getOrNull() }
                 ?: TimelineLayoutMode.PEAK_TROUGH,
             timeScale = prefs[Keys.TIME_SCALE]?.let { runCatching { TimeScale.valueOf(it) }.getOrNull() }
@@ -85,6 +90,10 @@ class UserPreferencesRepository(context: Context) {
 
     suspend fun setCurveStyle(style: WaveCurveStyle) {
         dataStore.edit { it[Keys.CURVE_STYLE] = style.name }
+    }
+
+    suspend fun setOrientationMode(mode: TimelineOrientationMode) {
+        dataStore.edit { it[Keys.ORIENTATION_MODE] = mode.name }
     }
 
     suspend fun setLayoutMode(mode: TimelineLayoutMode) {

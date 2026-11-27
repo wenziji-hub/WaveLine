@@ -75,6 +75,7 @@ import com.waveline.timeline.domain.layout.WaveLayoutEngine
 import com.waveline.timeline.domain.model.AppThemePalette
 import com.waveline.timeline.domain.model.ThemeMode
 import com.waveline.timeline.domain.model.TimelineLayoutMode
+import com.waveline.timeline.domain.model.TimelineOrientationMode
 import com.waveline.timeline.domain.model.UrgencyCalculator
 import com.waveline.timeline.domain.model.UserPreferences
 import com.waveline.timeline.domain.model.WaveCurveStyle
@@ -93,6 +94,7 @@ fun SettingsScreen(
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectPalette: (AppThemePalette) -> Unit,
     onSelectCurveStyle: (WaveCurveStyle) -> Unit,
+    onSelectOrientationMode: (TimelineOrientationMode) -> Unit,
     onSelectLayoutMode: (TimelineLayoutMode) -> Unit,
     onToggleShowCompleted: (Boolean) -> Unit,
     onSelectDefaultStartReminder: (Int?) -> Unit,
@@ -533,6 +535,27 @@ fun SettingsScreen(
         // 5. Timeline preferences & Reset demo data
         SettingsSectionCard(title = "时间线偏好") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("曲线横竖屏模式", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "默认随屏幕自动切换：竖屏呈纵向流式曲线，横屏自动切换全景横向波浪与左侧悬浮栏",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TimelineOrientationMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = preferences.orientationMode == mode,
+                                onClick = { onSelectOrientationMode(mode) },
+                                label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -808,6 +831,7 @@ private fun SettingsSectionCard(
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = waveColors.cardSurface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(1.dp, waveColors.cardBorder)
         ) {
             Box(modifier = Modifier.padding(14.dp)) {

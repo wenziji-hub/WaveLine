@@ -27,6 +27,12 @@ enum class WaveCurveStyle(
     PULSE_BEAT("节拍脉", "富有张力的律动脉冲")
 }
 
+enum class TimelineOrientationMode(val label: String, val shortLabel: String) {
+    AUTO("随屏幕旋转", "自动"),
+    VERTICAL("竖屏曲线", "竖向"),
+    HORIZONTAL("横屏曲线", "横向")
+}
+
 enum class TimelineLayoutMode(val label: String) {
     PEAK_TROUGH("节奏分布"),
     PROPORTIONAL("真实刻度")
@@ -42,6 +48,7 @@ data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val palette: AppThemePalette = AppThemePalette.AURORA,
     val curveStyle: WaveCurveStyle = WaveCurveStyle.HORIZON_ARC,
+    val orientationMode: TimelineOrientationMode = TimelineOrientationMode.AUTO,
     val layoutMode: TimelineLayoutMode = TimelineLayoutMode.PEAK_TROUGH,
     val timeScale: TimeScale = TimeScale.DAY,
     val showCompletedOnTimeline: Boolean = true,

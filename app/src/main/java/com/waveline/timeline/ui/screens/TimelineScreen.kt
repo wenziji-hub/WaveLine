@@ -1,5 +1,6 @@
 package com.waveline.timeline.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -7,6 +8,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -34,6 +36,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FilterAlt
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.StayCurrentLandscape
+import androidx.compose.material.icons.rounded.StayCurrentPortrait
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Waves
@@ -61,7 +66,9 @@ import androidx.compose.ui.unit.sp
 import com.waveline.timeline.domain.layout.WaveLayoutEngine
 import com.waveline.timeline.domain.model.TimeScale
 import com.waveline.timeline.domain.model.TimelineLayoutMode
+import com.waveline.timeline.domain.model.TimelineOrientationMode
 import com.waveline.timeline.domain.model.WaveCurveStyle
+import com.waveline.timeline.ui.components.VerticalWaveTimelineView
 import com.waveline.timeline.ui.components.WaveTimelineView
 import com.waveline.timeline.ui.state.TimelineUiState
 import com.waveline.timeline.ui.theme.LocalWaveLineColors
@@ -74,10 +81,12 @@ import java.util.Locale
 @Composable
 fun TimelineScreen(
     uiState: TimelineUiState,
+    isDeviceLandscape: Boolean,
     scrollToNowSignal: SharedFlow<Unit>,
     onSelectCategory: (Long?) -> Unit,
     onToggleIsolateCategory: (Boolean) -> Unit,
     onSelectCurveStyle: (WaveCurveStyle) -> Unit,
+    onSelectOrientationMode: (TimelineOrientationMode) -> Unit,
     onToggleLayoutMode: (TimelineLayoutMode) -> Unit,
     onSelectTimeScale: (TimeScale) -> Unit,
     onToggleShowCompleted: (Boolean) -> Unit,
@@ -95,6 +104,12 @@ fun TimelineScreen(
     var showStylePicker by remember { mutableStateOf(false) }
     var showViewControls by remember { mutableStateOf(false) }
 
+    val useVerticalTimeline = when (prefs.orientationMode) {
+        TimelineOrientationMode.VERTICAL -> true
+        TimelineOrientationMode.HORIZONTAL -> false
+        TimelineOrientationMode.AUTO -> !isDeviceLandscape
+    }
+
     val todayShort = remember(uiState.nowMillis) {
         val z = Instant.ofEpochMilli(uiState.nowMillis).atZone(ZoneId.systemDefault())
         z.format(DateTimeFormatter.ofPattern("M/d", Locale.CHINA))
@@ -106,135 +121,169 @@ fun TimelineScreen(
             .background(waveColors.canvasBackgroundTop)
             .statusBarsPadding()
     ) {
-        // 1. Ultra-compact Editorial Top Header (gives maximum breathing room to the Wave Stage!)
+        // 1. Adaptive Top Bar:
+        //    - Landscape: merges Brand + Categories + Action Pills into ONE ultra-slim 42dp row -> maximum vertical wave height!
+        //    - Portrait: crisp 2-row Editorial Header + Borderless Category Rail!
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(
+                    horizontal = if (isDeviceLandscape) 10.dp else 16.dp,
+                    vertical = if (isDeviceLandscape) 4.dp else 6.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (isDeviceLandscape) 4.dp else 6.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                // Brand + live micro status
+            if (isDeviceLandscape) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = "曲流",
-                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp),
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Black,
                         color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = todayShort,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (uiState.stats.overdueCount > 0) {
                         TinyAlertBadge("逾期 ${uiState.stats.overdueCount}", waveColors.overdueColor)
                     } else if (uiState.stats.urgentCount > 0) {
                         TinyAlertBadge("紧急 ${uiState.stats.urgentCount}", waveColors.deadlineNodeColor)
-                    } else if (uiState.stats.inProgressCount > 0) {
-                        TinyAlertBadge("进行中 ${uiState.stats.inProgressCount}", waveColors.inProgressColor)
                     }
-                }
 
-                // Minimal, self-explanatory tactile action pills
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    // Curve Style selector pill with tiny live curve icon
-                    Surface(
-                        onClick = {
+                    // Inline slim category strip right inside the single landscape header row!
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        EditorialCategoryTab(
+                            selected = uiState.selectedCategoryId == null,
+                            label = "全部",
+                            dotColor = MaterialTheme.colorScheme.primary,
+                            onClick = { onSelectCategory(null) }
+                        )
+                        uiState.categories.forEach { category ->
+                            EditorialCategoryTab(
+                                selected = uiState.selectedCategoryId == category.id,
+                                label = category.name,
+                                dotColor = Color(category.colorHex),
+                                onClick = { onSelectCategory(category.id) }
+                            )
+                        }
+                    }
+
+                    TopActionPillGroup(
+                        curveStyle = prefs.curveStyle,
+                        showStylePicker = showStylePicker,
+                        showViewControls = showViewControls,
+                        onToggleStylePicker = {
                             showStylePicker = !showStylePicker
                             if (showStylePicker) showViewControls = false
                         },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (showStylePicker) waveColors.dockSurface else waveColors.cardSurface.copy(alpha = 0.88f),
-                        border = BorderStroke(
-                            1.dp,
-                            if (showStylePicker) waveColors.dockSurface else waveColors.cardBorder.copy(alpha = 0.8f)
-                        )
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            MiniCurveGlyph(
-                                style = prefs.curveStyle,
-                                color = if (showStylePicker) waveColors.dockActionBg else MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = prefs.curveStyle.displayName,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (showStylePicker) waveColors.dockActiveFg else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-
-                    // Jump to NOW pill
-                    Surface(
-                        onClick = onScrollToNow,
-                        shape = RoundedCornerShape(999.dp),
-                        color = waveColors.nowBeaconColor.copy(alpha = 0.12f)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MyLocation,
-                                contentDescription = "回到此刻",
-                                tint = waveColors.nowBeaconColor,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = "此刻",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = waveColors.nowBeaconColor
-                            )
-                        }
-                    }
-
-                    // Explicit View Settings pill (replaces old cryptic eye icon)
-                    Surface(
-                        onClick = {
+                        onScrollToNow = onScrollToNow,
+                        onToggleViewControls = {
                             showViewControls = !showViewControls
                             if (showViewControls) showStylePicker = false
-                        },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (showViewControls) waveColors.dockSurface else waveColors.cardSurface.copy(alpha = 0.88f),
-                        border = BorderStroke(
-                            1.dp,
-                            if (showViewControls) waveColors.dockSurface else waveColors.cardBorder.copy(alpha = 0.8f)
-                        )
+                        }
+                    )
+                }
+            } else {
+                // Portrait 2-row airy editorial header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                        Text(
+                            text = "曲流",
+                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp),
+                            fontWeight = FontWeight.Black,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = todayShort,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (uiState.stats.overdueCount > 0) {
+                            TinyAlertBadge("逾期 ${uiState.stats.overdueCount}", waveColors.overdueColor)
+                        } else if (uiState.stats.urgentCount > 0) {
+                            TinyAlertBadge("紧急 ${uiState.stats.urgentCount}", waveColors.deadlineNodeColor)
+                        } else if (uiState.stats.inProgressCount > 0) {
+                            TinyAlertBadge("进行中 ${uiState.stats.inProgressCount}", waveColors.inProgressColor)
+                        }
+                    }
+
+                    TopActionPillGroup(
+                        curveStyle = prefs.curveStyle,
+                        showStylePicker = showStylePicker,
+                        showViewControls = showViewControls,
+                        onToggleStylePicker = {
+                            showStylePicker = !showStylePicker
+                            if (showStylePicker) showViewControls = false
+                        },
+                        onScrollToNow = onScrollToNow,
+                        onToggleViewControls = {
+                            showViewControls = !showViewControls
+                            if (showViewControls) showStylePicker = false
+                        }
+                    )
+                }
+
+                // Portrait borderless category rail
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    EditorialCategoryTab(
+                        selected = uiState.selectedCategoryId == null,
+                        label = "全部",
+                        dotColor = MaterialTheme.colorScheme.primary,
+                        onClick = { onSelectCategory(null) }
+                    )
+                    uiState.categories.forEach { category ->
+                        EditorialCategoryTab(
+                            selected = uiState.selectedCategoryId == category.id,
+                            label = category.name,
+                            dotColor = Color(category.colorHex),
+                            onClick = { onSelectCategory(category.id) }
+                        )
+                    }
+                    if (uiState.selectedCategoryId != null) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Surface(
+                            onClick = { onToggleIsolateCategory(!prefs.filterIsolateCategory) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = "视图控制",
-                                tint = if (showViewControls) waveColors.dockActiveFg else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = "视图",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (showViewControls) waveColors.dockActiveFg else MaterialTheme.colorScheme.onSurface
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FilterAlt,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = if (prefs.filterIsolateCategory) "仅看此类" else "高亮此类",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
                         }
                     }
                 }
@@ -249,6 +298,7 @@ fun TimelineScreen(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = waveColors.cardSurface.copy(alpha = 0.96f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     border = BorderStroke(1.dp, waveColors.cardBorder),
                     shadowElevation = 4.dp
                 ) {
@@ -259,9 +309,9 @@ fun TimelineScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "切换曲线形态",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
+                            text = "切换曲线形态（双指捏合或点右下角可缩放曲线）",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Row(
@@ -282,7 +332,7 @@ fun TimelineScreen(
                 }
             }
 
-            // Expandable View Controls
+            // Expandable View Controls (Curve Orientation + Completed visibility + Rhythm/Proportional mode)
             AnimatedVisibility(
                 visible = showViewControls,
                 enter = expandVertically() + fadeIn(),
@@ -291,6 +341,7 @@ fun TimelineScreen(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = waveColors.cardSurface.copy(alpha = 0.96f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     border = BorderStroke(1.dp, waveColors.cardBorder),
                     shadowElevation = 4.dp
                 ) {
@@ -300,13 +351,63 @@ fun TimelineScreen(
                             .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        // Orientation Mode Selector: Auto (rotates with phone) / Vertical / Horizontal
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TimelineOrientationMode.entries.forEach { mode ->
+                                val selected = prefs.orientationMode == mode
+                                val icon = when (mode) {
+                                    TimelineOrientationMode.AUTO -> Icons.Rounded.ScreenRotation
+                                    TimelineOrientationMode.VERTICAL -> Icons.Rounded.StayCurrentPortrait
+                                    TimelineOrientationMode.HORIZONTAL -> Icons.Rounded.StayCurrentLandscape
+                                }
+                                Surface(
+                                    onClick = { onSelectOrientationMode(mode) },
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = null,
+                                            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = mode.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Surface(
                                 onClick = { onToggleShowCompleted(!prefs.showCompletedOnTimeline) },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(11.dp),
                                 color = if (prefs.showCompletedOnTimeline) {
                                     waveColors.startNodeColor.copy(alpha = 0.14f)
                                 } else {
@@ -321,7 +422,7 @@ fun TimelineScreen(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.Center,
-                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp)
+                                    modifier = Modifier.padding(vertical = 7.dp, horizontal = 8.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.CheckCircle,
@@ -332,7 +433,7 @@ fun TimelineScreen(
                                     Spacer(modifier = Modifier.width(5.dp))
                                     Text(
                                         text = if (prefs.showCompletedOnTimeline) "已完成：显示" else "已完成：隐藏",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (prefs.showCompletedOnTimeline) waveColors.startNodeColor else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -347,7 +448,7 @@ fun TimelineScreen(
                                         else TimelineLayoutMode.PROPORTIONAL
                                     )
                                 },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(11.dp),
                                 color = if (isProportional) {
                                     MaterialTheme.colorScheme.primaryContainer
                                 } else {
@@ -362,7 +463,7 @@ fun TimelineScreen(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.Center,
-                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp)
+                                    modifier = Modifier.padding(vertical = 7.dp, horizontal = 8.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Straighten,
@@ -373,7 +474,7 @@ fun TimelineScreen(
                                     Spacer(modifier = Modifier.width(5.dp))
                                     Text(
                                         text = "排布：${prefs.layoutMode.label}",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (isProportional) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -388,7 +489,7 @@ fun TimelineScreen(
                             ) {
                                 Text(
                                     text = "刻度比例：",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 TimeScale.entries.forEach { scale ->
@@ -412,59 +513,6 @@ fun TimelineScreen(
                     }
                 }
             }
-
-            // Borderless Editorial Ink-Dot Category Rail (clean, minimal, modern!)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                EditorialCategoryTab(
-                    selected = uiState.selectedCategoryId == null,
-                    label = "全部",
-                    dotColor = MaterialTheme.colorScheme.primary,
-                    onClick = { onSelectCategory(null) }
-                )
-
-                uiState.categories.forEach { category ->
-                    EditorialCategoryTab(
-                        selected = uiState.selectedCategoryId == category.id,
-                        label = category.name,
-                        dotColor = Color(category.colorHex),
-                        onClick = { onSelectCategory(category.id) }
-                    )
-                }
-
-                if (uiState.selectedCategoryId != null) {
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Surface(
-                        onClick = { onToggleIsolateCategory(!prefs.filterIsolateCategory) },
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FilterAlt,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = if (prefs.filterIsolateCategory) "仅看此类" else "高亮此类",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
-                    }
-                }
-            }
         }
 
         // Focused task indicator banner
@@ -483,7 +531,7 @@ fun TimelineScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                        .padding(horizontal = 16.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -503,7 +551,7 @@ fun TimelineScreen(
             }
         }
 
-        // 2. Main Kinetic Wave Stage (fills 100% of remaining clean space above the separate Island Dock!)
+        // 2. Main Kinetic Wave Stage — seamlessly switches between Purpose-Built Vertical Curve & Horizontal Panoramic Wave!
         if (uiState.layout.nodes.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -556,19 +604,137 @@ fun TimelineScreen(
                 }
             }
         } else {
-            WaveTimelineView(
-                layout = uiState.layout,
-                curveStyle = prefs.curveStyle,
-                nowMillis = uiState.nowMillis,
-                focusedTaskId = uiState.focusedTaskId,
-                scrollToNowSignal = scrollToNowSignal,
-                onNodeClick = onOpenTaskDetail,
-                onNodeFocusToggle = onToggleFocusTask,
-                onToggleComplete = onToggleTaskComplete,
+            AnimatedContent(
+                targetState = useVerticalTimeline,
+                transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(180)) },
+                label = "timeline_axis_switch",
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+            ) { vertical ->
+                if (vertical) {
+                    VerticalWaveTimelineView(
+                        layout = uiState.layout,
+                        curveStyle = prefs.curveStyle,
+                        nowMillis = uiState.nowMillis,
+                        focusedTaskId = uiState.focusedTaskId,
+                        scrollToNowSignal = scrollToNowSignal,
+                        onNodeClick = onOpenTaskDetail,
+                        onNodeFocusToggle = onToggleFocusTask,
+                        onToggleComplete = onToggleTaskComplete,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    WaveTimelineView(
+                        layout = uiState.layout,
+                        curveStyle = prefs.curveStyle,
+                        nowMillis = uiState.nowMillis,
+                        focusedTaskId = uiState.focusedTaskId,
+                        scrollToNowSignal = scrollToNowSignal,
+                        onNodeClick = onOpenTaskDetail,
+                        onNodeFocusToggle = onToggleFocusTask,
+                        onToggleComplete = onToggleTaskComplete,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopActionPillGroup(
+    curveStyle: WaveCurveStyle,
+    showStylePicker: Boolean,
+    showViewControls: Boolean,
+    onToggleStylePicker: () -> Unit,
+    onScrollToNow: () -> Unit,
+    onToggleViewControls: () -> Unit
+) {
+    val waveColors = LocalWaveLineColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Surface(
+            onClick = onToggleStylePicker,
+            shape = RoundedCornerShape(999.dp),
+            color = if (showStylePicker) waveColors.dockSurface else waveColors.cardSurface.copy(alpha = 0.88f),
+            border = BorderStroke(
+                1.dp,
+                if (showStylePicker) waveColors.dockSurface else waveColors.cardBorder.copy(alpha = 0.8f)
             )
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+            ) {
+                MiniCurveGlyph(
+                    style = curveStyle,
+                    color = if (showStylePicker) waveColors.dockActionBg else MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = curveStyle.displayName,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = if (showStylePicker) waveColors.dockActiveFg else MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+
+        Surface(
+            onClick = onScrollToNow,
+            shape = RoundedCornerShape(999.dp),
+            color = waveColors.nowBeaconColor.copy(alpha = 0.12f)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MyLocation,
+                    contentDescription = "回到此刻",
+                    tint = waveColors.nowBeaconColor,
+                    modifier = Modifier.size(12.dp)
+                )
+                Text(
+                    text = "此刻",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = waveColors.nowBeaconColor
+                )
+            }
+        }
+
+        Surface(
+            onClick = onToggleViewControls,
+            shape = RoundedCornerShape(999.dp),
+            color = if (showViewControls) waveColors.dockSurface else waveColors.cardSurface.copy(alpha = 0.88f),
+            border = BorderStroke(
+                1.dp,
+                if (showViewControls) waveColors.dockSurface else waveColors.cardBorder.copy(alpha = 0.8f)
+            )
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = "视图控制",
+                    tint = if (showViewControls) waveColors.dockActiveFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = "视图",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (showViewControls) waveColors.dockActiveFg else MaterialTheme.colorScheme.onSurface
+                )
+            }
         }
     }
 }
@@ -578,7 +744,7 @@ private fun MiniCurveGlyph(
     style: WaveCurveStyle,
     color: Color
 ) {
-    Canvas(modifier = Modifier.size(width = 18.dp, height = 10.dp)) {
+    Canvas(modifier = Modifier.size(width = 16.dp, height = 9.dp)) {
         val midY = size.height * 0.5f
         val amp = size.height * 0.42f
         val path = Path()
@@ -592,7 +758,7 @@ private fun MiniCurveGlyph(
         drawPath(
             path = path,
             color = color,
-            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
+            style = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round)
         )
     }
 }
@@ -699,7 +865,7 @@ private fun EditorialCategoryTab(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
         ) {
             Box(
                 modifier = Modifier

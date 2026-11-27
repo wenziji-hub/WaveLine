@@ -1,6 +1,7 @@
 package com.waveline.timeline.ui
 
 import android.Manifest
+import android.content.res.Configuration
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,12 +26,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -85,6 +90,8 @@ fun WaveLineApp(
     viewModel: WaveLineViewModel
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val waveColors = LocalWaveLineColors.current
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -113,7 +120,6 @@ fun WaveLineApp(
         }
     }
 
-    // Automatically check for newly published GitHub Releases when the user resumes the app
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.onAppResumed()
     }
@@ -124,182 +130,259 @@ fun WaveLineApp(
             ?: archivedTasks.firstOrNull { it.task.id == targetId }
     }
 
-    // Strict Non-Overlapping Column: Main Content strictly fills weight(1f), Compact Island Dock sits cleanly below!
-    // ZERO cards or waves ever bleed or get covered behind the navigation dock!
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(waveColors.canvasBackgroundBottom)
+    val onQuickAdd: () -> Unit = {
+        if (selectedTab == AppTab.CATEGORIES) {
+            editingCategory = null
+            showCategoryEditor = true
+        } else {
+            editingTask = null
+            showTaskEditor = true
+        }
+    }
+
+    // Root Surface ensures LocalContentColor is ALWAYS properly themed in both Light & Dark Mode!
+    Surface(
+        color = waveColors.canvasBackgroundBottom,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.fillMaxSize()
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            AnimatedContent(
-                targetState = selectedTab,
-                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
-                label = "main_tab_transition",
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) { tab ->
-                when (tab) {
-                    AppTab.TIMELINE -> {
-                        TimelineScreen(
-                            uiState = timelineUiState,
-                            scrollToNowSignal = viewModel.scrollToNowSignal,
-                            onSelectCategory = viewModel::selectCategoryFilter,
-                            onToggleIsolateCategory = viewModel::setFilterIsolate,
-                            onSelectCurveStyle = viewModel::setCurveStyle,
-                            onToggleLayoutMode = viewModel::setLayoutMode,
-                            onSelectTimeScale = viewModel::setTimeScale,
-                            onToggleShowCompleted = viewModel::setShowCompleted,
-                            onScrollToNow = viewModel::requestScrollToNow,
-                            onOpenTaskDetail = viewModel::openTaskDetail,
-                            onToggleFocusTask = viewModel::setFocusedTask,
-                            onClearFocusTask = { viewModel.setFocusedTask(null) },
-                            onToggleTaskComplete = viewModel::toggleTaskCompleted,
-                            onAddNewTask = {
-                                editingTask = null
-                                showTaskEditor = true
-                            }
-                        )
-                    }
-
-                    AppTab.CATEGORIES -> {
-                        CategoriesScreen(
-                            categories = categories,
-                            timelineTasks = timelineUiState.allTimelineTasks,
-                            nowMillis = timelineUiState.nowMillis,
-                            onCategoryClick = viewModel::jumpToCategoryOnTimeline,
-                            onCreateCategory = {
-                                editingCategory = null
-                                showCategoryEditor = true
-                            },
-                            onEditCategory = { category ->
-                                editingCategory = category
-                                showCategoryEditor = true
-                            },
-                            onDeleteCategory = viewModel::deleteCategory
-                        )
-                    }
-
-                    AppTab.ARCHIVE -> {
-                        ArchiveScreen(
-                            completedTasks = completedTasks,
-                            archivedTasks = archivedTasks,
-                            onOpenTaskDetail = viewModel::openTaskDetail,
-                            onToggleComplete = viewModel::toggleTaskCompleted,
-                            onArchiveTask = viewModel::archiveTask,
-                            onRestoreTask = viewModel::restoreArchivedTask,
-                            onDeleteTask = viewModel::deleteTask,
-                            onClearArchived = viewModel::clearArchivedTasks
-                        )
-                    }
-
-                    AppTab.SETTINGS -> {
-                        SettingsScreen(
-                            preferences = preferences,
-                            reminderScheduler = viewModel.reminderScheduler,
-                            updateState = updateState,
-                            onSelectThemeMode = viewModel::setThemeMode,
-                            onSelectPalette = viewModel::setPalette,
-                            onSelectCurveStyle = viewModel::setCurveStyle,
-                            onSelectLayoutMode = viewModel::setLayoutMode,
-                            onToggleShowCompleted = viewModel::setShowCompleted,
-                            onSelectDefaultStartReminder = viewModel::setDefaultStartReminder,
-                            onSelectDefaultDeadlineReminder = viewModel::setDefaultDeadlineReminder,
-                            onSaveGithubRepo = viewModel::setGithubRepo,
-                            onToggleAutoCheckUpdates = viewModel::setAutoCheckUpdates,
-                            onSaveUpdateMirror = viewModel::setUpdateMirrorPrefix,
-                            onCheckUpdatesNow = { viewModel.checkForUpdates(manual = true) },
-                            onOpenAvailableUpdate = viewModel::reopenAvailableUpdateDialog,
-                            onResetDemoData = viewModel::resetDemoData,
-                            onShowMessage = viewModel::showMessage
-                        )
-                    }
-                }
-            }
-
-            // Compact Centered High-Contrast Floating Island Dock (replaces stretched old Android bottom bar!)
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(waveColors.canvasBackgroundBottom)
-                    .navigationBarsPadding()
-                    .padding(top = 6.dp, bottom = 10.dp, start = 16.dp, end = 16.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = waveColors.dockSurface,
-                    border = BorderStroke(1.dp, waveColors.dockBorder),
-                    shadowElevation = 12.dp
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
-                    ) {
-                        AppTab.entries.forEach { tab ->
-                            val isSelected = selectedTab == tab
-                            val icon = when (tab) {
-                                AppTab.TIMELINE -> Icons.Rounded.Timeline
-                                AppTab.CATEGORIES -> Icons.Rounded.Category
-                                AppTab.ARCHIVE -> Icons.Rounded.Inventory2
-                                AppTab.SETTINGS -> Icons.Rounded.Palette
-                            }
-                            ObsidianIslandTab(
-                                selected = isSelected,
-                                icon = icon,
-                                label = tab.label,
-                                showBadgeDot = tab == AppTab.SETTINGS && hasUpdateBadge,
-                                onClick = { viewModel.selectTab(tab) }
-                            )
-                        }
-
-                        // Subtle divider + integrated quick-add button nested right inside the island!
-                        Box(
-                            modifier = Modifier
-                                .padding(horizontal = 3.dp)
-                                .width(1.dp)
-                                .height(20.dp)
-                                .background(waveColors.dockBorder)
-                        )
-
-                        Surface(
-                            onClick = {
-                                if (selectedTab == AppTab.CATEGORIES) {
-                                    editingCategory = null
-                                    showCategoryEditor = true
-                                } else {
+        Box(modifier = Modifier.fillMaxSize()) {
+            val tabContent: @Composable (Modifier) -> Unit = { contentMod ->
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+                    label = "main_tab_transition",
+                    modifier = contentMod
+                ) { tab ->
+                    when (tab) {
+                        AppTab.TIMELINE -> {
+                            TimelineScreen(
+                                uiState = timelineUiState,
+                                isDeviceLandscape = isLandscape,
+                                scrollToNowSignal = viewModel.scrollToNowSignal,
+                                onSelectCategory = viewModel::selectCategoryFilter,
+                                onToggleIsolateCategory = viewModel::setFilterIsolate,
+                                onSelectCurveStyle = viewModel::setCurveStyle,
+                                onSelectOrientationMode = viewModel::setOrientationMode,
+                                onToggleLayoutMode = viewModel::setLayoutMode,
+                                onSelectTimeScale = viewModel::setTimeScale,
+                                onToggleShowCompleted = viewModel::setShowCompleted,
+                                onScrollToNow = viewModel::requestScrollToNow,
+                                onOpenTaskDetail = viewModel::openTaskDetail,
+                                onToggleFocusTask = viewModel::setFocusedTask,
+                                onClearFocusTask = { viewModel.setFocusedTask(null) },
+                                onToggleTaskComplete = viewModel::toggleTaskCompleted,
+                                onAddNewTask = {
                                     editingTask = null
                                     showTaskEditor = true
                                 }
-                            },
-                            shape = CircleShape,
-                            color = waveColors.dockActionBg,
-                            modifier = Modifier.size(38.dp)
+                            )
+                        }
+
+                        AppTab.CATEGORIES -> {
+                            CategoriesScreen(
+                                categories = categories,
+                                timelineTasks = timelineUiState.allTimelineTasks,
+                                nowMillis = timelineUiState.nowMillis,
+                                onCategoryClick = viewModel::jumpToCategoryOnTimeline,
+                                onCreateCategory = {
+                                    editingCategory = null
+                                    showCategoryEditor = true
+                                },
+                                onEditCategory = { category ->
+                                    editingCategory = category
+                                    showCategoryEditor = true
+                                },
+                                onDeleteCategory = viewModel::deleteCategory
+                            )
+                        }
+
+                        AppTab.ARCHIVE -> {
+                            ArchiveScreen(
+                                completedTasks = completedTasks,
+                                archivedTasks = archivedTasks,
+                                onOpenTaskDetail = viewModel::openTaskDetail,
+                                onToggleComplete = viewModel::toggleTaskCompleted,
+                                onArchiveTask = viewModel::archiveTask,
+                                onRestoreTask = viewModel::restoreArchivedTask,
+                                onDeleteTask = viewModel::deleteTask,
+                                onClearArchived = viewModel::clearArchivedTasks
+                            )
+                        }
+
+                        AppTab.SETTINGS -> {
+                            SettingsScreen(
+                                preferences = preferences,
+                                reminderScheduler = viewModel.reminderScheduler,
+                                updateState = updateState,
+                                onSelectThemeMode = viewModel::setThemeMode,
+                                onSelectPalette = viewModel::setPalette,
+                                onSelectCurveStyle = viewModel::setCurveStyle,
+                                onSelectOrientationMode = viewModel::setOrientationMode,
+                                onSelectLayoutMode = viewModel::setLayoutMode,
+                                onToggleShowCompleted = viewModel::setShowCompleted,
+                                onSelectDefaultStartReminder = viewModel::setDefaultStartReminder,
+                                onSelectDefaultDeadlineReminder = viewModel::setDefaultDeadlineReminder,
+                                onSaveGithubRepo = viewModel::setGithubRepo,
+                                onToggleAutoCheckUpdates = viewModel::setAutoCheckUpdates,
+                                onSaveUpdateMirror = viewModel::setUpdateMirrorPrefix,
+                                onCheckUpdatesNow = { viewModel.checkForUpdates(manual = true) },
+                                onOpenAvailableUpdate = viewModel::reopenAvailableUpdateDialog,
+                                onResetDemoData = viewModel::resetDemoData,
+                                onShowMessage = viewModel::showMessage
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isLandscape) {
+                // LANDSCAPE ADAPTIVE LAYOUT: Vertical Obsidian Floating Rail on LEFT -> frees +70dp vertical wave height!
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(waveColors.canvasBackgroundTop)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .displayCutoutPadding()
+                            .padding(start = 8.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = waveColors.dockSurface,
+                            border = BorderStroke(1.dp, waveColors.dockBorder),
+                            shadowElevation = 10.dp
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
-                                    contentDescription = if (selectedTab == AppTab.CATEGORIES) "新建分类" else "记录时间节点",
-                                    tint = waveColors.dockActionFg,
-                                    modifier = Modifier.size(20.dp)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 6.dp)
+                            ) {
+                                AppTab.entries.forEach { tab ->
+                                    val icon = tabIcon(tab)
+                                    LandscapeRailTab(
+                                        selected = selectedTab == tab,
+                                        icon = icon,
+                                        label = tab.label,
+                                        showBadgeDot = tab == AppTab.SETTINGS && hasUpdateBadge,
+                                        onClick = { viewModel.selectTab(tab) }
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .padding(vertical = 2.dp)
+                                        .width(20.dp)
+                                        .height(1.dp)
+                                        .background(waveColors.dockBorder)
                                 )
+                                Surface(
+                                    onClick = onQuickAdd,
+                                    shape = CircleShape,
+                                    color = waveColors.dockActionBg,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = "快速添加",
+                                            tint = waveColors.dockActionFg,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    tabContent(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .navigationBarsPadding()
+                    )
+                }
+            } else {
+                // PORTRAIT LAYOUT: Non-overlapping Column with centered Obsidian Floating Island Dock below
+                Column(modifier = Modifier.fillMaxSize()) {
+                    tabContent(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    )
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(waveColors.canvasBackgroundBottom)
+                            .navigationBarsPadding()
+                            .padding(top = 6.dp, bottom = 10.dp, start = 16.dp, end = 16.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = waveColors.dockSurface,
+                            border = BorderStroke(1.dp, waveColors.dockBorder),
+                            shadowElevation = 12.dp
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
+                            ) {
+                                AppTab.entries.forEach { tab ->
+                                    val icon = tabIcon(tab)
+                                    ObsidianIslandTab(
+                                        selected = selectedTab == tab,
+                                        icon = icon,
+                                        label = tab.label,
+                                        showBadgeDot = tab == AppTab.SETTINGS && hasUpdateBadge,
+                                        onClick = { viewModel.selectTab(tab) }
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .padding(horizontal = 3.dp)
+                                        .width(1.dp)
+                                        .height(20.dp)
+                                        .background(waveColors.dockBorder)
+                                )
+
+                                Surface(
+                                    onClick = onQuickAdd,
+                                    shape = CircleShape,
+                                    color = waveColors.dockActionBg,
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = if (selectedTab == AppTab.CATEGORIES) "新建分类" else "记录时间节点",
+                                            tint = waveColors.dockActionFg,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // Snackbar hovers cleanly above the compact dock
-        SnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 70.dp, start = 16.dp, end = 16.dp)
-        )
+            // Snackbar positioned cleanly
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = if (isLandscape) 12.dp else 70.dp, start = 16.dp, end = 16.dp)
+            )
+        }
     }
 
     // Detail Bottom Sheet
@@ -401,7 +484,7 @@ fun WaveLineApp(
         )
     }
 
-    // GitHub Remote Update Dialog (Mandatory / Optional / Downloading / Ready to Install / Error)
+    // GitHub Remote Update Dialog
     UpdateDialog(
         updateState = updateState,
         currentMirrorPrefix = preferences.updateMirrorPrefix,
@@ -412,6 +495,74 @@ fun WaveLineApp(
         onIgnoreVersion = viewModel::ignoreUpdateVersion,
         onShowMessage = viewModel::showMessage
     )
+}
+
+private fun tabIcon(tab: AppTab): ImageVector = when (tab) {
+    AppTab.TIMELINE -> Icons.Rounded.Timeline
+    AppTab.CATEGORIES -> Icons.Rounded.Category
+    AppTab.ARCHIVE -> Icons.Rounded.Inventory2
+    AppTab.SETTINGS -> Icons.Rounded.Palette
+}
+
+@Composable
+private fun LandscapeRailTab(
+    selected: Boolean,
+    icon: ImageVector,
+    label: String,
+    showBadgeDot: Boolean,
+    onClick: () -> Unit
+) {
+    val waveColors = LocalWaveLineColors.current
+    val pillBg by animateColorAsState(
+        targetValue = if (selected) waveColors.dockActiveBg else Color.Transparent,
+        animationSpec = tween(220),
+        label = "rail_bg"
+    )
+    val fgColor by animateColorAsState(
+        targetValue = if (selected) waveColors.dockActiveFg else waveColors.dockInactiveFg,
+        animationSpec = tween(220),
+        label = "rail_fg"
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (selected) 1.08f else 0.94f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "rail_scale"
+    )
+
+    Surface(
+        shape = CircleShape,
+        color = pillBg,
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Box {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = fgColor,
+                    modifier = Modifier
+                        .size(19.dp)
+                        .scale(iconScale)
+                )
+                if (showBadgeDot) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(waveColors.deadlineNodeColor)
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

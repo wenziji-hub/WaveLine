@@ -15,6 +15,7 @@ import com.waveline.timeline.domain.model.TaskUrgency
 import com.waveline.timeline.domain.model.ThemeMode
 import com.waveline.timeline.domain.model.TimeScale
 import com.waveline.timeline.domain.model.TimelineLayoutMode
+import com.waveline.timeline.domain.model.TimelineOrientationMode
 import com.waveline.timeline.domain.model.TimelineStats
 import com.waveline.timeline.domain.model.UrgencyCalculator
 import com.waveline.timeline.domain.model.UserPreferences
@@ -373,6 +374,10 @@ class WaveLineViewModel(
 
     fun setCurveStyle(style: WaveCurveStyle) {
         viewModelScope.launch { preferencesRepository.setCurveStyle(style) }
+    }
+
+    fun setOrientationMode(mode: TimelineOrientationMode) {
+        viewModelScope.launch { preferencesRepository.setOrientationMode(mode) }
     }
 
     fun setLayoutMode(mode: TimelineLayoutMode) {
