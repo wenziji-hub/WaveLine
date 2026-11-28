@@ -2,32 +2,30 @@ package com.waveline.timeline.domain.layout
 
 import com.waveline.timeline.domain.model.TimeColumnLayout
 import com.waveline.timeline.domain.model.WaveCurveStyle
-import com.waveline.timeline.domain.model.WaveNodeLayout
-import com.waveline.timeline.domain.model.WavePosition
 import com.waveline.timeline.domain.model.WaveSpanArcLayout
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 /**
- * Curated 3D camera presets for the WaveLine 3D Perspective Galaxy Runway.
+ * Curated 3D camera presets for the WaveLine v7.1.0 Architectural 3D Glass Relief Stage.
+ * Positive yaw orbits the viewer slightly left so foreground (-Z) Star Bridges and extruded
+ * mountain-wave terraces pop boldly OUTWARD into the unobstructed left 3D stage while deep (+Z)
+ * layers recede softly toward the glass backplane — zero clutter, zero crossing!
  */
 enum class Camera3DPreset(
     val label: String,
-    val pitchDeg: Float,
     val yawDeg: Float,
-    val distance: Float,
-    val lookAheadZ: Float,
-    val fovFactor: Float
+    val pitchDeg: Float,
+    val focalFactor: Float
 ) {
-    GOLDEN("斜视", pitchDeg = 27f, yawDeg = -14f, distance = 470f, lookAheadZ = 200f, fovFactor = 1.0f),
-    FLYTHROUGH("穿越", pitchDeg = 15f, yawDeg = 0f, distance = 365f, lookAheadZ = 260f, fovFactor = 1.14f),
-    OVERVIEW("俯视", pitchDeg = 54f, yawDeg = -18f, distance = 640f, lookAheadZ = 150f, fovFactor = 0.88f)
+    SCULPTED("立体", yawDeg = 24f, pitchDeg = 6f, focalFactor = 0.96f),
+    WING("侧翼", yawDeg = 36f, pitchDeg = 10f, focalFactor = 0.92f),
+    FRONT("平视", yawDeg = 0f, pitchDeg = 0f, focalFactor = 1.04f)
 }
 
 data class Vec3(val x: Float, val y: Float, val z: Float)
@@ -41,179 +39,139 @@ data class ProjectedPoint(
 )
 
 data class Camera3DState(
-    val focusZ: Float,
-    val yawDeg: Float = Camera3DPreset.GOLDEN.yawDeg,
-    val pitchDeg: Float = Camera3DPreset.GOLDEN.pitchDeg,
-    val distance: Float = Camera3DPreset.GOLDEN.distance,
-    val lookAheadZ: Float = Camera3DPreset.GOLDEN.lookAheadZ,
-    val fovFactor: Float = Camera3DPreset.GOLDEN.fovFactor,
+    val scrollYPx: Float,
+    val yawDeg: Float = Camera3DPreset.SCULPTED.yawDeg,
+    val pitchDeg: Float = Camera3DPreset.SCULPTED.pitchDeg,
+    val focalFactor: Float = Camera3DPreset.SCULPTED.focalFactor,
     val zoomScale: Float = 1f
 )
 
 /**
- * Precomputed right-handed 3D perspective camera projection (zero allocation per projected point).
- * World axes: +X right, +Y skyward, +Z forward into the future along the 3D galaxy runway.
+ * Architectural 3D Relief Perspective Camera (zero allocation per projected point).
+ *
+ * Coordinate convention:
+ * - World X: right (+X toward right card gallery, -X toward left 3D Star Bridge sky; 0 = spine center)
+ * - World Y: chronological flow downward (+Y down), centered around [state.scrollYPx]
+ * - World Z: true 3D depth (+Z recedes into background space, -Z protrudes forward toward the viewer)
+ *
+ * Rotating [state.yawDeg] smoothly orbits the entire timeline sculpture left/right so layered
+ * mountain ribbons and multi-plane 3D Star Bridges glide past each other in authentic 3D parallax!
  */
 class Camera3DProjection(
     val state: Camera3DState,
     val viewportWidthPx: Float,
     val viewportHeightPx: Float,
-    val nearPlane: Float = 38f
+    val spineAnchorScreenX: Float,
+    val nearPlane: Float = 180f
 ) {
-    val centerX: Float = viewportWidthPx * 0.5f
-    // Slight vertical bias keeps foreground runway rich while revealing expansive horizon sky & rainbow dome!
-    val centerY: Float = viewportHeightPx * 0.54f
-    val focalPx: Float
-    val refPersp: Float
+    val stageCenterY: Float = viewportHeightPx * 0.5f
+    val focalPx: Float = max(viewportWidthPx, viewportHeightPx).coerceAtLeast(600f) * 1.12f * state.focalFactor
 
-    val eyeX: Float
-    val eyeY: Float
-    val eyeZ: Float
-
-    private val rightX: Float
-    private val rightY: Float
-    private val rightZ: Float
-
-    private val upX: Float
-    private val upY: Float
-    private val upZ: Float
-
-    private val fwdX: Float
-    private val fwdY: Float
-    private val fwdZ: Float
+    private val cosYaw: Float
+    private val sinYaw: Float
+    private val cosPitch: Float
+    private val sinPitch: Float
 
     init {
-        val safeZoom = state.zoomScale.coerceIn(0.55f, 1.90f)
-        val effDist = (state.distance / safeZoom).coerceIn(210f, 1150f)
-        val pitchRad = (state.pitchDeg.coerceIn(12f, 70f) * PI / 180.0).toFloat()
-        val yawRad = (state.yawDeg.coerceIn(-48f, 48f) * PI / 180.0).toFloat()
-
-        val cosP = cos(pitchRad)
-        val sinP = sin(pitchRad)
-        val cosY = cos(yawRad)
-        val sinY = sin(yawRad)
-
-        val targetZ = state.focusZ + state.lookAheadZ
-        val targetY = 18f
-
-        eyeX = -effDist * cosP * sinY
-        eyeY = effDist * sinP + targetY
-        eyeZ = state.focusZ - effDist * cosP * cosY
-
-        val dfx = 0f - eyeX
-        val dfy = targetY - eyeY
-        val dfz = targetZ - eyeZ
-        val fLen = sqrt(dfx * dfx + dfy * dfy + dfz * dfz).coerceAtLeast(1e-4f)
-        fwdX = dfx / fLen
-        fwdY = dfy / fLen
-        fwdZ = dfz / fLen
-
-        // right = normalize(worldUp(0,1,0) x forward) = (fwdZ, 0, -fwdX)
-        val rx = fwdZ
-        val rz = -fwdX
-        val rLen = hypot(rx, rz).coerceAtLeast(1e-4f)
-        rightX = rx / rLen
-        rightY = 0f
-        rightZ = rz / rLen
-
-        // camUp = forward x right
-        upX = fwdY * rightZ - fwdZ * rightY
-        upY = fwdZ * rightX - fwdX * rightZ
-        upZ = fwdX * rightY - fwdY * rightX
-
-        val minDim = min(viewportWidthPx, viewportHeightPx).coerceAtLeast(240f)
-        focalPx = minDim * 1.18f * state.fovFactor
-        val focusCamZ = ((0f - eyeX) * fwdX + (0f - eyeY) * fwdY + (state.focusZ - eyeZ) * fwdZ)
-            .coerceAtLeast(nearPlane + 40f)
-        refPersp = focalPx / focusCamZ
+        val yawRad = (state.yawDeg.coerceIn(-44f, 44f) * PI / 180.0).toFloat()
+        val pitchRad = (state.pitchDeg.coerceIn(-16f, 16f) * PI / 180.0).toFloat()
+        cosYaw = cos(yawRad)
+        sinYaw = sin(yawRad)
+        cosPitch = cos(pitchRad)
+        sinPitch = sin(pitchRad)
     }
 
-    fun toCameraSpace(p: Vec3): Vec3 {
-        val dx = p.x - eyeX
-        val dy = p.y - eyeY
-        val dz = p.z - eyeZ
-        return Vec3(
-            x = dx * rightX + dy * rightY + dz * rightZ,
-            y = dx * upX + dy * upY + dz * upZ,
-            z = dx * fwdX + dy * fwdY + dz * fwdZ
+    /**
+     * Projects world `(wx, wy, wz)` where `wx = 0` is the central spine axis, `wy` is absolute canvas Y,
+     * and `wz` is true 3D depth (`< 0` foreground toward user, `> 0` deep space).
+     */
+    fun project(world: Vec3): ProjectedPoint {
+        val lx = world.x
+        val ly = world.y - state.scrollYPx
+        val lz = world.z
+
+        // Orbit around Y axis (yaw) then subtle X tilt (pitch)
+        val rx = lx * cosYaw + lz * sinYaw
+        val rz1 = -lx * sinYaw + lz * cosYaw
+
+        val ry = ly * cosPitch - rz1 * sinPitch
+        val rz = ly * sinPitch + rz1 * cosPitch
+
+        val camZ = focalPx + rz
+        if (camZ <= nearPlane) {
+            return ProjectedPoint(spineAnchorScreenX, stageCenterY, camZ, 0f, visible = false)
+        }
+        val persp = focalPx / camZ
+        return ProjectedPoint(
+            screenX = spineAnchorScreenX + rx * persp,
+            screenY = stageCenterY + ry * persp,
+            cameraZ = camZ,
+            perspScale = persp.coerceIn(0.45f, 1.65f),
+            visible = true
         )
     }
 
-    fun projectCameraSpace(cam: Vec3): ProjectedPoint {
-        if (cam.z <= nearPlane) {
-            return ProjectedPoint(centerX, centerY, cam.z, 0f, visible = false)
-        }
-        val persp = focalPx / cam.z
-        val sx = centerX + cam.x * persp
-        val sy = centerY - cam.y * persp
-        val relScale = (persp / refPersp).coerceIn(0.05f, 3.0f)
-        return ProjectedPoint(sx, sy, cam.z, relScale, visible = true)
-    }
-
-    fun project(worldPt: Vec3): ProjectedPoint = projectCameraSpace(toCameraSpace(worldPt))
-
     /**
-     * Projects a 3D world segment [a] -> [b] with exact near-plane clipping so lines passing
-     * past/beneath the camera never explode or invert across the screen!
+     * Exact near-plane segment clipping before projection so geometry passing close to the lens
+     * never explodes or inverts.
      */
     fun projectClippedSegment(a: Vec3, b: Vec3): Pair<ProjectedPoint, ProjectedPoint>? {
-        val ca = toCameraSpace(a)
-        val cb = toCameraSpace(b)
-        if (ca.z <= nearPlane && cb.z <= nearPlane) return null
-        val clippedA = if (ca.z < nearPlane) {
-            val t = ((nearPlane - ca.z) / (cb.z - ca.z).coerceAtLeast(1e-4f)).coerceIn(0f, 1f)
-            Vec3(
-                x = ca.x + (cb.x - ca.x) * t,
-                y = ca.y + (cb.y - ca.y) * t,
-                z = nearPlane + 0.01f
-            )
-        } else ca
-        val clippedB = if (cb.z < nearPlane) {
-            val t = ((nearPlane - cb.z) / (ca.z - cb.z).coerceAtLeast(1e-4f)).coerceIn(0f, 1f)
-            Vec3(
-                x = cb.x + (ca.x - cb.x) * t,
-                y = cb.y + (ca.y - cb.y) * t,
-                z = nearPlane + 0.01f
-            )
-        } else cb
-        return projectCameraSpace(clippedA) to projectCameraSpace(clippedB)
+        val pa = project(a)
+        val pb = project(b)
+        if (!pa.visible && !pb.visible) return null
+        if (pa.visible && pb.visible) return pa to pb
+        val denom = (pb.cameraZ - pa.cameraZ)
+        if (abs(denom) < 1e-4f) return null
+        val t = ((nearPlane + 1f - pa.cameraZ) / denom).coerceIn(0f, 1f)
+        val mid = Vec3(
+            x = a.x + (b.x - a.x) * t,
+            y = a.y + (b.y - a.y) * t,
+            z = a.z + (b.z - a.z) * t
+        )
+        val pm = project(mid)
+        if (!pm.visible) return null
+        return if (pa.visible) (pa to pm) else (pm to pb)
     }
 }
 
 /**
- * Spatial 3D layout specification for a regular Star Bridge or outer Long-Span Orbital Rail.
+ * Resolved 3D spatial specification for a paired task span in the v7.1.0 3D Glass Relief Stage.
+ *
+ * - In wavy modes (`山峦峰`/`潮汐`/`丝带`/`脉冲`), regular spans ride along crisp Z-depth extruded
+ *   wave ribbons (`waveDepthLayer ∈ 0..2` + quiet folded spine when `isWaveOverflow = true`) —
+ *   NEVER spawning chaotic sky hoops on top of wavy hills!
+ * - In `星桥轨` (`HORIZON_ARC`), regular spans arch cleanly leftward (`-X`) across 3 distinct 3D Z-depth
+ *   glass planes (`depthPlane ∈ 0..2`: foreground `-22dp`, center `0dp`, deep `+28dp`), strictly enforcing
+ *   <= 2 inner contained layers per depth plane & 0 crossings!
+ * - Long-span tasks float on a dedicated foreground outer 3D Z-rail (`z = -34dp..-46dp`), physically
+ *   separated in depth from every regular Star Bridge -> 0 crossings!
  */
-data class Spatial3DBridgeSpec(
+data class Spatial3DSpanSpec(
     val arc: WaveSpanArcLayout,
-    val zStart: Float,
-    val zEnd: Float,
-    val fanSlot: Int,
-    val azimuthRad: Float,
-    val archHeight: Float,
-    val tierInFan: Int,
-    val isDeckTrack: Boolean = false,
-    val deckLane: Int = 0,
+    val sy: Float,
+    val ey: Float,
+    val sx: Float,
+    val ex: Float,
+    // Star Bridge 3D properties (used when horizonArchFactor > 0)
+    val depthPlane: Int,          // 0 = mid (z=0), 1 = foreground (z=-24dp), 2 = deep (z=+28dp)
+    val bridgeZDepthPx: Float,
+    val archWidthPx: Float,
+    val tierInPlane: Int,
+    val isDemotedInHorizon: Boolean,
+    val demotedDepthLayer: Int,
+    // Wavy mode 3D Z-extrusion properties (used when horizonArchFactor < 1)
+    val waveDepthLayer: Int,      // 0..2 visible 3D depth ribbons
+    val waveZDepthPx: Float,
+    val isWaveOverflow: Boolean,
+    // Long-span dedicated foreground outer 3D orbital rail
     val isLongOuterRail: Boolean = false,
-    val outerSideSign: Float = 1f,
-    val outerRailOffsetX: Float = 148f,
-    val outerRailLiftY: Float = 44f
+    val longRailOffsetXPx: Float = 0f,
+    val longRailZPx: Float = 0f
 )
 
-data class Spatial3DCardAnchor(
-    val node: WaveNodeLayout,
+data class ResolvedCard3D(
     val columnIndex: Int,
-    val columnZ: Float,
-    val nodeWorld: Vec3,
-    val cardWorld: Vec3,
-    val sideSign: Float,
-    val extraStackedCount: Int
-)
-
-data class ResolvedScreenCard3D(
-    val node: WaveNodeLayout,
-    val columnIndex: Int,
-    val extraStackedCount: Int,
-    val sideSign: Float,
+    val column: TimeColumnLayout,
     val screenLeft: Float,
     val screenTop: Float,
     val widthPx: Float,
@@ -222,144 +180,152 @@ data class ResolvedScreenCard3D(
     val alpha: Float,
     val cameraZ: Float,
     val rotationYDeg: Float,
-    val dockScreenX: Float,
-    val dockScreenY: Float,
     val nodeScreenX: Float,
-    val nodeScreenY: Float
+    val nodeScreenY: Float,
+    val tetherDockX: Float,
+    val tetherDockY: Float,
+    val isFocusedPop: Boolean
 )
 
 /**
- * Pure Kotlin 3D Perspective Galaxy Runway Engine for WaveLine v7.0.0.
+ * Pure Kotlin 3D Architectural Glass Relief Engine for WaveLine v7.1.0.
  *
- * Solves all 2D multi-target overcrowding structurally by lifting timeline geometry into 3D space:
- * 1. Time flows forward along the +Z depth runway (near = crisp foreground, far = receding horizon).
- * 2. Overlapping Star Bridges fan gracefully across 5 3D azimuthal sky planes (-56, -32, 0, +32, +56 deg),
- *    enforcing <= 2 inner contained layers per outer bridge within each fan plane (keeping topmost & bottommost).
- * 3. Long-span tasks launch cleanly onto dedicated outer 3D orbital rails (+/-148..178 world X),
- *    physically separated from every local Star Bridge -> ZERO crossings!
- * 4. Floating holographic time cards dock on alternating left/right 3D wings with depth-prioritized
- *    screen-space separation -> guaranteed ZERO card overlap at every camera angle & zoom!
+ * Design principles:
+ * 1. Left ~44% = Pure unobstructed 3D Sculpture Stage; Right ~54% = Wide, crisp, ZERO-overlap 3D Cards.
+ * 2. Strict respect for all 5 curve styles:
+ *    - `山峦峰`/`潮汐`/`丝带`/`脉冲`: Pure 3D Z-depth layered luminous wave ribbons (ZERO sky hoops!).
+ *    - `星桥轨`: Razor-clean 3D glass rail + multi-plane 3D Rainbow Star Bridges (<= 2 inner layers/plane).
+ * 3. Long-span tasks occupy a dedicated foreground 3D Z-plane outer rail (physically 0 crossings).
+ * 4. Every card connects straight left via ONE crisp horizontal 3D light beam (0 spiderweb crossings).
  */
 object Spatial3DEngine {
 
-    const val WORLD_Z_PER_LAYOUT_DP = 1.42f
-    const val RUNWAY_HALF_WIDTH = 92f
     private const val ENDPOINT_EPS = 1.0f
 
-    // 5 azimuthal 3D sky-dome fan angles (radians): Zenith, Left-Mid, Right-Mid, Left-Wing, Right-Wing
-    val FAN_AZIMUTH_DEGS = floatArrayOf(0f, -31f, 31f, -55f, 55f)
-
-    fun mapLayoutXToWorldZ(xDp: Float, startOffsetDp: Float): Float =
-        (xDp - startOffsetDp) * WORLD_Z_PER_LAYOUT_DP
-
-    fun mapWorldZToLayoutX(z: Float, startOffsetDp: Float): Float =
-        startOffsetDp + z / WORLD_Z_PER_LAYOUT_DP
+    // 3 disjoint 3D Z-depth planes for Star Bridges (in dp):
+    // Plane 0 = Mid (z=0), Plane 1 = Foreground popping toward viewer (z=-46), Plane 2 = Deep backplane (z=+34)
+    const val DEEP_BACKPLANE_Z_DP = 34f
+    const val FOREGROUND_PLANE_Z_DP = -46f
+    private val BRIDGE_PLANE_Z_DP = floatArrayOf(0f, FOREGROUND_PLANE_Z_DP, DEEP_BACKPLANE_Z_DP)
+    // 3 sculpted 3D foreground terrace Z-layers for Wavy modes (0dp spine -> -32dp -> -64dp popping out!)
+    private val WAVE_LAYER_Z_DP = floatArrayOf(0f, -32f, -64f)
 
     /**
-     * Evaluates the 3D world coordinate `(x, y, z)` of the luminous central timeline spine at depth [z],
-     * smoothly morphing across all 5 [WaveCurveStyle] profiles!
+     * Evaluates the clean single-plane 2D-to-3D wave lateral X offset (relative to spine center 0)
+     * at vertical canvas coordinate [y], smoothly morphing across all 5 curve styles!
+     * ZERO chaotic double-axis twisting — clean, sculptural, C1-smooth!
      */
-    fun evalWorldSpine(
-        z: Float,
-        columnZs: List<Float>,
-        startZ: Float,
-        halfWaveZ: Float,
+    fun evalSpineOffsetX(
+        y: Float,
+        columnYs: List<Float>,
+        startOffsetY: Float,
+        halfWaveY: Float,
+        amplitudeXPx: Float,
         fromStyle: WaveCurveStyle,
         toStyle: WaveCurveStyle,
         morphProgress: Float
-    ): Vec3 {
+    ): Float {
         val u = WaveLayoutEngine.wavePhaseU(
-            pos = z,
-            nodePositions = columnZs,
-            startOffset = startZ,
-            halfWaveLength = halfWaveZ.coerceAtLeast(1f)
+            pos = y,
+            nodePositions = columnYs,
+            startOffset = startOffsetY,
+            halfWaveLength = halfWaveY.coerceAtLeast(1f)
         )
-        // Lateral gentle meander (X) + sculptural vertical relief (Y)
-        val rawY = WaveLayoutEngine.morphedWaveYForPhase(
+        return WaveLayoutEngine.morphedWaveYForPhase(
             u = u,
             centerY = 0f,
-            amplitude = 26f,
+            amplitude = amplitudeXPx,
             fromStyle = fromStyle,
             toStyle = toStyle,
             progress = morphProgress
         )
-        // Convert 2D screen-down Y convention (-amp = peak) into 3D skyward +Y convention
-        val horizonFactor = styleHorizonFactor(fromStyle) * (1f - morphProgress) +
-            styleHorizonFactor(toStyle) * morphProgress
-        val hillY = (-rawY) * (1f - 0.82f * horizonFactor)
-        // Gentle lateral S-meander along the 3D highway (almost straight in Star Bridge mode)
-        val lateralWave = sin(PI * u * 0.5).toFloat() * 34f * (1f - 0.88f * horizonFactor)
-        return Vec3(x = lateralWave, y = hillY.coerceAtLeast(-22f) + 8f, z = z)
     }
 
-    private fun styleHorizonFactor(style: WaveCurveStyle): Float =
-        if (style == WaveCurveStyle.HORIZON_ARC) 1f else 0f
-
     /**
-     * Assigns all paired tasks into 3D azimuthal Star Bridge fan planes (regular spans)
-     * and outer elevated 3D orbital rails (long spans), with zero-crossing conflict resolution
-     * and hard Max-2-Inner-Layers capping per azimuthal fan plane.
+     * Resolves clean 3D spatial assignments for ALL paired tasks (both Wavy 3D Z-layers AND
+     * Star Bridge 3D depth-planes + Long-Span foreground outer rails), enforcing:
+     * - Zero crossings within any Star Bridge 3D depth plane
+     * - Hard Max-2-Inner-Layers rule per outer bridge inside each depth plane (keeping topmost & bottommost!)
+     * - Clean 3-layer Z-extrusion cap for wavy mountain/tide/ribbon/pulse modes
+     * - Physical Z-plane isolation for long-span outer rails!
      */
-    fun buildSpatial3DBridges(
+    fun buildSpatial3DSpans(
         spanArcs: List<WaveSpanArcLayout>,
-        startOffsetDp: Float,
+        startPoints: Map<Long, GeoPoint>,
+        endPoints: Map<Long, GeoPoint>,
+        maxArchWidthPx: Float,
+        densityPx: Float,
         nowMillis: Long,
         focusedTaskId: Long? = null
-    ): List<Spatial3DBridgeSpec> {
+    ): List<Spatial3DSpanSpec> {
         if (spanArcs.isEmpty()) return emptyList()
+        val safeDensity = densityPx.coerceAtLeast(1f)
+        val safeMaxArch = maxArchWidthPx.coerceAtLeast(48f * safeDensity)
 
         val regular = spanArcs.filter { !it.isLongSpan }
-        val longSpans = spanArcs.filter { it.isLongSpan }
-        val result = ArrayList<Spatial3DBridgeSpec>(spanArcs.size)
+        val longs = spanArcs.filter { it.isLongSpan }
+        val result = ArrayList<Spatial3DSpanSpec>(spanArcs.size)
 
-        // --- 1. Regular Star Bridges -> 5 Azimuthal 3D Sky-Dome Fan Planes ---
-        val regCount = regular.size
-        val zStarts = FloatArray(regCount) { mapLayoutXToWorldZ(regular[it].startXDp, startOffsetDp) }
-        val zEnds = FloatArray(regCount) { mapLayoutXToWorldZ(regular[it].endXDp, startOffsetDp) }
-        val maxSpanZ = (0 until regCount).maxOfOrNull { zEnds[it] - zStarts[it] } ?: 1f
-
-        val baseScores = FloatArray(regCount) { i ->
+        // --- 1. Regular Spans: Solve BOTH Star-Bridge 3D Depth Planes AND Wavy 3D Z-Layers ---
+        val m = regular.size
+        val sys = FloatArray(m)
+        val eys = FloatArray(m)
+        val sxs = FloatArray(m)
+        val exs = FloatArray(m)
+        for (i in 0 until m) {
             val arc = regular[i]
+            val sp = startPoints[arc.taskId]
+            val ep = endPoints[arc.taskId]
+            if (sp != null && ep != null) {
+                if (sp.y <= ep.y) {
+                    sys[i] = sp.y; sxs[i] = sp.x; eys[i] = ep.y; exs[i] = ep.x
+                } else {
+                    sys[i] = ep.y; sxs[i] = ep.x; eys[i] = sp.y; exs[i] = sp.x
+                }
+            } else {
+                sys[i] = arc.startXDp * safeDensity
+                eys[i] = arc.endXDp * safeDensity
+            }
+        }
+
+        val maxSpanY = (0 until m).maxOfOrNull { eys[it] - sys[it] } ?: 1f
+        val baseScores = FloatArray(m) { i ->
             var contained = 0
-            for (j in 0 until regCount) {
+            for (j in 0 until m) {
                 if (i == j) continue
-                if (zStarts[j] >= zStarts[i] - ENDPOINT_EPS && zEnds[j] <= zEnds[i] + ENDPOINT_EPS &&
-                    (zEnds[j] - zStarts[j]) < (zEnds[i] - zStarts[i]) - ENDPOINT_EPS
+                if (sys[j] >= sys[i] - ENDPOINT_EPS && eys[j] <= eys[i] + ENDPOINT_EPS &&
+                    (eys[j] - sys[j]) < (eys[i] - sys[i]) - ENDPOINT_EPS
                 ) {
                     contained++
                 }
             }
             StarBridgeGeometry.computeBaseDemotionScore(
-                arc = arc,
-                spanPx = zEnds[i] - zStarts[i],
-                maxGroupSpanPx = maxSpanZ,
+                arc = regular[i],
+                spanPx = eys[i] - sys[i],
+                maxGroupSpanPx = maxSpanY,
                 containedInnerCount = contained,
                 nowMillis = nowMillis,
                 focusedTaskId = focusedTaskId
             )
         }
 
-        // Order: Focused first -> highest priority (lowest demotion score) -> longest outer umbrellas first
-        val placementOrder = (0 until regCount).sortedWith(
+        // Priority placement order: Focused -> Highest priority (lowest demotion score) -> Longest outer umbrellas first
+        val order = (0 until m).sortedWith(
             compareBy<Int>(
                 { if (focusedTaskId != null && regular[it].taskId == focusedTaskId) 0 else 1 },
                 { baseScores[it] },
-                { -(zEnds[it] - zStarts[it]) },
+                { -(eys[it] - sys[it]) },
                 { regular[it].taskId }
             )
         )
 
-        val fanMembers = Array(FAN_AZIMUTH_DEGS.size) { mutableListOf<Int>() }
-        val assignedFan = IntArray(regCount) { -1 }
-        val demotedToDeck = BooleanArray(regCount)
-
-        fun isInnerZ(innerIdx: Int, outerIdx: Int): Boolean {
+        fun isInnerY(innerIdx: Int, outerIdx: Int): Boolean {
             if (innerIdx == outerIdx) return false
-            if (zStarts[innerIdx] < zStarts[outerIdx] - ENDPOINT_EPS || zEnds[innerIdx] > zEnds[outerIdx] + ENDPOINT_EPS) {
+            if (sys[innerIdx] < sys[outerIdx] - ENDPOINT_EPS || eys[innerIdx] > eys[outerIdx] + ENDPOINT_EPS) {
                 return false
             }
-            val inSpan = zEnds[innerIdx] - zStarts[innerIdx]
-            val outSpan = zEnds[outerIdx] - zStarts[outerIdx]
+            val inSpan = eys[innerIdx] - sys[innerIdx]
+            val outSpan = eys[outerIdx] - sys[outerIdx]
             if (inSpan < outSpan - ENDPOINT_EPS) return true
             if (inSpan <= outSpan + ENDPOINT_EPS) {
                 return baseScores[innerIdx] > baseScores[outerIdx] + 0.01f ||
@@ -368,141 +334,174 @@ object Spatial3DEngine {
             return false
         }
 
-        for (idx in placementOrder) {
-            val s = zStarts[idx]
-            val e = zEnds[idx]
+        // Assign Star Bridges cleanly across 3 distinct 3D Z-depth planes (0=Mid, 1=Foreground, 2=Deep)
+        val planeMembers = Array(BRIDGE_PLANE_Z_DP.size) { mutableListOf<Int>() }
+        val assignedPlane = IntArray(m) { 0 }
+        val demotedInHorizon = BooleanArray(m)
+
+        for (idx in order) {
+            val s = sys[idx]
+            val e = eys[idx]
             if (e - s < 2f) continue
             val isFocused = focusedTaskId != null && regular[idx].taskId == focusedTaskId
 
-            var bestFan = -1
+            var bestPlane = -1
             var bestCost = Float.POSITIVE_INFINITY
 
-            for (fan in FAN_AZIMUTH_DEGS.indices) {
-                val members = fanMembers[fan]
-                // Hard no-crossing constraint within the SAME 3D fan plane!
-                val interleaves = members.any { m ->
-                    StarBridgeGeometry.strictlyInterleaves(s, e, zStarts[m], zEnds[m])
-                }
+            for (plane in BRIDGE_PLANE_Z_DP.indices) {
+                val members = planeMembers[plane]
+                val interleaves = members.any { o -> StarBridgeGeometry.strictlyInterleaves(s, e, sys[o], eys[o]) }
                 if (interleaves && !isFocused) continue
 
-                // Hard Max-2-Inner-Layers check within this fan plane!
-                val candidateSet = members + idx
-                var violatesMaxTwoInner = false
-                for (outer in candidateSet) {
-                    val innerCount = candidateSet.count { inner -> isInnerZ(inner, outer) }
-                    if (innerCount > 2) {
-                        violatesMaxTwoInner = true
+                val cand = members + idx
+                var exceedsTwoInner = false
+                for (outer in cand) {
+                    if (cand.count { inner -> isInnerY(inner, outer) } > 2) {
+                        exceedsTwoInner = true
                         break
                     }
                 }
-                if (violatesMaxTwoInner && !isFocused) continue
+                if (exceedsTwoInner && !isFocused) continue
 
-                // Cost prefers: 0 overlaps in this fan -> balanced left/right fan usage -> zenith for hero
-                val overlapCount = members.count { m -> zStarts[m] < e - ENDPOINT_EPS && s < zEnds[m] - ENDPOINT_EPS }
-                val azimuthPenalty = when {
-                    isFocused && fan == 0 -> -50f
-                    fan == 0 -> 0f
-                    fan <= 2 -> 4f
-                    else -> 11f
+                val overlaps = members.count { o -> sys[o] < e - ENDPOINT_EPS && s < eys[o] - ENDPOINT_EPS }
+                val planeBias = when {
+                    isFocused && plane == 1 -> -60f // Focused hero pops forward onto foreground Z-plane!
+                    plane == 0 -> 0f
+                    plane == 1 -> 5f
+                    else -> 10f
                 }
-                val cost = overlapCount * 35f + members.size * 3.5f + azimuthPenalty
+                val cost = overlaps * 32f + members.size * 3f + planeBias
                 if (cost < bestCost) {
                     bestCost = cost
-                    bestFan = fan
+                    bestPlane = plane
                 }
             }
 
-            if (bestFan >= 0) {
-                assignedFan[idx] = bestFan
-                fanMembers[bestFan].add(idx)
+            if (bestPlane >= 0) {
+                assignedPlane[idx] = bestPlane
+                planeMembers[bestPlane].add(idx)
             } else {
-                demotedToDeck[idx] = true
+                demotedInHorizon[idx] = true
             }
         }
 
-        // Compute clean nested radial heights per 3D fan plane (tier 0..2 -> spacious 3D rainbow cathedral!)
-        val bridgeHeight = FloatArray(regCount)
-        val bridgeTier = IntArray(regCount)
-        for (fan in FAN_AZIMUTH_DEGS.indices) {
-            val members = fanMembers[fan].sortedWith(
-                compareBy<Int>({ zEnds[it] - zStarts[it] }, { zStarts[it] }, { regular[it].taskId })
+        // Compute strictly DISJOINT 3D radial-depth corridors per plane so Deep (Plane 2), Mid (Plane 0),
+        // and Foreground (Plane 1) NEVER overlap visually on screen at FRONT (0°), SCULPTED (+24°), or WING (+36°)!
+        val archWidths = FloatArray(m)
+        val planeTiers = IntArray(m)
+        val stageScale = (safeMaxArch / (94f * safeDensity)).coerceIn(0.62f, 1.16f)
+
+        fun planeBand(plane: Int): Pair<Float, Float> = when (plane) {
+            2 -> (30f * safeDensity * stageScale) to (43f * safeDensity * stageScale) // Deep inner corridor
+            0 -> (50f * safeDensity * stageScale) to (67f * safeDensity * stageScale) // Mid hero corridor
+            else -> (73f * safeDensity * stageScale) to (90f * safeDensity * stageScale) // Foreground floating corridor
+        }
+
+        for (plane in BRIDGE_PLANE_Z_DP.indices) {
+            val (bandMin, bandMax) = planeBand(plane)
+            val bandStep = ((bandMax - bandMin) * 0.48f).coerceAtLeast(6f * safeDensity)
+            val members = planeMembers[plane].sortedWith(
+                compareBy<Int>({ eys[it] - sys[it] }, { sys[it] }, { regular[it].taskId })
             )
             for (idx in members) {
-                val s = zStarts[idx]
-                val e = zEnds[idx]
+                val s = sys[idx]
+                val e = eys[idx]
                 var maxInnerTier = -1
-                var maxInnerH = 0f
-                for (other in members) {
-                    if (other == idx) break
-                    if (zStarts[other] < e - ENDPOINT_EPS && s < zEnds[other] - ENDPOINT_EPS) {
-                        if (bridgeTier[other] > maxInnerTier) maxInnerTier = bridgeTier[other]
-                        if (bridgeHeight[other] > maxInnerH) maxInnerH = bridgeHeight[other]
+                var maxInnerW = 0f
+                for (prev in members) {
+                    if (prev == idx) break
+                    if (sys[prev] < e - ENDPOINT_EPS && s < eys[prev] - ENDPOINT_EPS) {
+                        if (planeTiers[prev] > maxInnerTier) maxInnerTier = planeTiers[prev]
+                        if (archWidths[prev] > maxInnerW) maxInnerW = archWidths[prev]
                     }
                 }
                 val tier = (maxInnerTier + 1).coerceAtMost(2)
-                val spanRatio = ((e - s) / 420f).coerceIn(0.45f, 1.35f)
-                val baseH = 74f + 36f * spanRatio + tier * 34f
-                bridgeTier[idx] = tier
-                bridgeHeight[idx] = max(baseH, maxInnerH + 30f).coerceAtMost(215f)
+                val spanRatio = ((e - s) / (280f * safeDensity)).coerceIn(0.25f, 1.0f)
+                val rawW = bandMin + (bandMax - bandMin) * 0.25f * spanRatio + tier * bandStep
+                planeTiers[idx] = tier
+                val minClear = if (maxInnerW > 0f) maxInnerW + 7.5f * safeDensity else bandMin
+                archWidths[idx] = max(rawW, minClear).coerceIn(bandMin, bandMax)
             }
         }
 
-        // Pack any overflow demoted tracks into at most 3 sleek deck lanes along the runway floor
-        val deckLaneIntervals = Array(3) { mutableListOf<Pair<Float, Float>>() }
-        val deckLaneAssigned = IntArray(regCount)
-        for (idx in placementOrder) {
-            if (!demotedToDeck[idx]) continue
-            val s = zStarts[idx]
-            val e = zEnds[idx]
+        // Pack demoted horizon tracks into max 2 clean Z-recessed spine rails
+        val demotedIntervals = Array(2) { mutableListOf<Pair<Float, Float>>() }
+        val demotedLayers = IntArray(m)
+        for (idx in order) {
+            if (!demotedInHorizon[idx]) continue
             var chosen = 0
-            for (l in 0..2) {
-                if (deckLaneIntervals[l].none { (a, b) -> a < e - 1f && s < b - 1f }) {
+            for (l in 0..1) {
+                if (demotedIntervals[l].none { (a, b) -> a < eys[idx] - 1f && sys[idx] < b - 1f }) {
                     chosen = l
-                    deckLaneIntervals[l].add(s to e)
+                    demotedIntervals[l].add(sys[idx] to eys[idx])
                     break
                 }
             }
-            deckLaneAssigned[idx] = chosen
+            demotedLayers[idx] = chosen
         }
 
-        for (i in regular.indices) {
-            val fan = assignedFan[i].coerceAtLeast(0)
-            val azDeg = if (demotedToDeck[i]) 0f else FAN_AZIMUTH_DEGS[fan]
+        for (i in 0 until m) {
+            val arc = regular[i]
+            val isFocused = focusedTaskId != null && arc.taskId == focusedTaskId
+            val waveLayer = if (isFocused) 0 else arc.laneIndex.coerceIn(0, 2)
+            val waveZ = if (isFocused) -18f * safeDensity else WAVE_LAYER_Z_DP[waveLayer] * safeDensity
+            val bridgeZ = if (demotedInHorizon[i]) {
+                (10f + demotedLayers[i] * 5f) * safeDensity
+            } else if (isFocused) {
+                (FOREGROUND_PLANE_Z_DP - 8f) * safeDensity
+            } else {
+                BRIDGE_PLANE_Z_DP[assignedPlane[i]] * safeDensity
+            }
+
             result.add(
-                Spatial3DBridgeSpec(
-                    arc = regular[i],
-                    zStart = zStarts[i],
-                    zEnd = zEnds[i],
-                    fanSlot = fan,
-                    azimuthRad = (azDeg * PI / 180.0).toFloat(),
-                    archHeight = if (demotedToDeck[i]) 0f else bridgeHeight[i],
-                    tierInFan = bridgeTier[i],
-                    isDeckTrack = demotedToDeck[i],
-                    deckLane = deckLaneAssigned[i]
+                Spatial3DSpanSpec(
+                    arc = arc,
+                    sy = sys[i],
+                    ey = eys[i],
+                    sx = sxs[i],
+                    ex = exs[i],
+                    depthPlane = assignedPlane[i],
+                    bridgeZDepthPx = bridgeZ,
+                    archWidthPx = if (demotedInHorizon[i]) 0f else archWidths[i],
+                    tierInPlane = planeTiers[i],
+                    isDemotedInHorizon = demotedInHorizon[i],
+                    demotedDepthLayer = demotedLayers[i],
+                    waveDepthLayer = waveLayer,
+                    waveZDepthPx = waveZ,
+                    isWaveOverflow = !isFocused && arc.isOverflowFolded
                 )
             )
         }
 
-        // --- 2. Long-Span Tasks -> Dedicated Elevated Outer 3D Orbital Rails (ZERO crossing with Star Bridges!) ---
-        val sortedLongs = longSpans.sortedWith(compareBy<WaveSpanArcLayout>({ it.startXDp }, { it.endXDp }, { it.taskId }))
+        // --- 2. Long-Span Tasks -> Dedicated Foreground Outer 3D Orbital Rails (Z = -34..-48dp, ZERO crossing!) ---
+        val sortedLongs = longs.sortedWith(compareBy<WaveSpanArcLayout>({ it.startXDp }, { it.endXDp }, { it.taskId }))
         sortedLongs.forEachIndexed { idx, arc ->
-            val sideSign = if (idx % 2 == 0) 1f else -1f
-            val railTier = idx / 2
-            val offsetX = 148f + (railTier % 3) * 24f
-            val liftY = 46f + (railTier % 3) * 18f
+            val sp = startPoints[arc.taskId]
+            val ep = endPoints[arc.taskId]
+            val sy = if (sp != null && ep != null) min(sp.y, ep.y) else arc.startXDp * safeDensity
+            val ey = if (sp != null && ep != null) max(sp.y, ep.y) else arc.endXDp * safeDensity
+            val sx = if (sp != null && ep != null) (if (sp.y <= ep.y) sp.x else ep.x) else 0f
+            val ex = if (sp != null && ep != null) (if (sp.y <= ep.y) ep.x else sp.x) else 0f
+            val tier = idx % 3
             result.add(
-                Spatial3DBridgeSpec(
+                Spatial3DSpanSpec(
                     arc = arc,
-                    zStart = mapLayoutXToWorldZ(arc.startXDp, startOffsetDp),
-                    zEnd = mapLayoutXToWorldZ(arc.endXDp, startOffsetDp),
-                    fanSlot = -1,
-                    azimuthRad = sideSign * (74f * PI / 180.0).toFloat(),
-                    archHeight = 165f + (railTier % 3) * 22f,
-                    tierInFan = railTier,
+                    sy = sy,
+                    ey = ey,
+                    sx = sx,
+                    ex = ex,
+                    depthPlane = -1,
+                    bridgeZDepthPx = (-56f - tier * 10f) * safeDensity,
+                    archWidthPx = (safeMaxArch * 0.96f).coerceAtLeast(48f * safeDensity),
+                    tierInPlane = tier,
+                    isDemotedInHorizon = false,
+                    demotedDepthLayer = 0,
+                    waveDepthLayer = 0,
+                    waveZDepthPx = (-56f - tier * 10f) * safeDensity,
+                    isWaveOverflow = false,
                     isLongOuterRail = true,
-                    outerSideSign = sideSign,
-                    outerRailOffsetX = offsetX,
-                    outerRailLiftY = liftY
+                    longRailOffsetXPx = -(86f + tier * 9f) * safeDensity * stageScale,
+                    longRailZPx = (-56f - tier * 10f) * safeDensity
                 )
             )
         }
@@ -511,307 +510,190 @@ object Spatial3DEngine {
     }
 
     /**
-     * Evaluates a 3D world point along a regular 3D Star Bridge arch or deck-hugging lane.
+     * Evaluates the exact 3D world point `(x, y, z)` along a regular span at `t ∈ [0, 1]`,
+     * morphing seamlessly between:
+     * - Wavy modes (`horizonArchFactor = 0`): Pure 3D Z-depth extruded wave ribbon with C2 smooth endpoint turnout!
+     * - Star Bridge mode (`horizonArchFactor = 1`): Pure 3D multi-plane leftward rainbow arch (`sin(PI * t)`)!
      */
-    fun evalSpatial3DBridgePoint(
-        spec: Spatial3DBridgeSpec,
+    fun evalSpanWorldPoint(
+        spec: Spatial3DSpanSpec,
         t: Float,
-        evalSpine: (Float) -> Vec3
+        horizonArchFactor: Float,
+        densityPx: Float,
+        evalSpineX: (Float) -> Float
     ): Vec3 {
-        val clampedT = t.coerceIn(0f, 1f)
-        val z = spec.zStart + (spec.zEnd - spec.zStart) * clampedT
-        val spine = evalSpine(z)
-        if (spec.isDeckTrack) {
-            val laneOffset = when (spec.deckLane) {
-                1 -> -16f
-                2 -> 16f
-                else -> 0f
-            }
-            // C2 smooth turnout from exact node center into parallel highway rail
-            val endBlend = sin(PI * clampedT).toFloat().coerceIn(0f, 1f)
-            val smoothTurnout = (endBlend * 3.5f).coerceIn(0f, 1f)
-            return Vec3(
-                x = spine.x + laneOffset * smoothTurnout,
-                y = spine.y + 1.5f,
-                z = z
-            )
+        val ct = t.coerceIn(0f, 1f)
+        val y = spec.sy + (spec.ey - spec.sy) * ct
+        val spineX = evalSpineX(y)
+
+        // 1. Wavy mode 3D point: glides strictly along the spine curve, extruded purely in 3D Z-depth
+        //    with a silky long C2 smootherstep turnout directly into exact start/end nodes (Z = 0 at endpoints!).
+        val spanLen = (spec.ey - spec.sy).coerceAtLeast(1f)
+        val joinLen = min(56f * densityPx, spanLen * 0.36f).coerceAtLeast(1f)
+        val dyStart = y - spec.sy
+        val dyEnd = spec.ey - y
+        val startBlend = smootherstep(0f, joinLen, dyStart)
+        val endBlend = smootherstep(0f, joinLen, dyEnd)
+        val turnout = min(startBlend, endBlend)
+        // Subtle 2.6dp lateral stagger per layer complements the strong 32dp Z-depth terrace extrusion cleanly!
+        val waveSideMicroPx = -spec.waveDepthLayer * 2.6f * densityPx * turnout
+        val waveX = spineX + waveSideMicroPx
+        val waveZ = spec.waveZDepthPx * turnout
+
+        if (horizonArchFactor <= 0.001f) {
+            return Vec3(waveX, y, waveZ)
         }
-        val env = sin(PI * clampedT).toFloat()
-        val r = spec.archHeight * env
+
+        // 2. Horizon Star Bridge 3D point: launches cleanly into its disjoint 3D Z-depth corridor!
+        val horizonX: Float
+        val horizonZ: Float
+        if (spec.isDemotedInHorizon) {
+            // Stay softly tucked just left & behind the spine so positive yaw NEVER pushes it into the card-beam zone!
+            horizonX = spineX - (9.5f + spec.demotedDepthLayer * 4.5f) * densityPx * turnout
+            horizonZ = spec.bridgeZDepthPx * turnout
+        } else {
+            val s = sin(PI * ct).toFloat().coerceIn(0f, 1f)
+            val env = s.pow(0.84f)
+            val anchorX = spec.sx + (spec.ex - spec.sx) * ct
+            horizonX = anchorX - spec.archWidthPx * env
+            // Smooth rapid emergence out of spine jewel (Z=0) into the bridge's dedicated 3D Z-plane!
+            val zEnv = s.pow(0.62f)
+            horizonZ = spec.bridgeZDepthPx * zEnv.coerceIn(0f, 1f)
+        }
+
         return Vec3(
-            x = spine.x + sin(spec.azimuthRad) * r,
-            y = spine.y + cos(spec.azimuthRad) * r,
-            z = z
+            x = waveX * (1f - horizonArchFactor) + horizonX * horizonArchFactor,
+            y = y,
+            z = waveZ * (1f - horizonArchFactor) + horizonZ * horizonArchFactor
         )
     }
 
     /**
-     * Evaluates a 3D world point along a long-span outer orbital portal wing (launch or landing)
-     * or full cosmic rainbow sweep when focused!
+     * Evaluates a 3D world point along a long-span foreground outer orbital launch/landing wing.
      */
-    fun evalSpatial3DLongPortalPoint(
-        spec: Spatial3DBridgeSpec,
+    fun evalLongRailWingPoint(
+        spec: Spatial3DSpanSpec,
         isStart: Boolean,
         frac: Float,
-        tailLenZ: Float,
-        evalSpine: (Float) -> Vec3
+        tailLenY: Float,
+        evalSpineX: (Float) -> Float
     ): Vec3 {
         val f = frac.coerceIn(0f, 1f)
-        val z = if (isStart) spec.zStart + tailLenZ * f else spec.zEnd - tailLenZ * f
-        val spine = evalSpine(z)
+        val y = if (isStart) spec.sy + tailLenY * f else spec.ey - tailLenY * f
+        val spineX = evalSpineX(y)
         val quarter = sin(PI * 0.5 * f).toFloat()
         return Vec3(
-            x = spine.x + spec.outerSideSign * spec.outerRailOffsetX * quarter,
-            y = spine.y + spec.outerRailLiftY * quarter,
-            z = z
+            x = spineX + spec.longRailOffsetXPx * quarter,
+            y = y,
+            z = spec.longRailZPx * quarter
         )
     }
 
-    fun evalSpatial3DFocusedLongArcPoint(
-        spec: Spatial3DBridgeSpec,
+    fun evalFocusedLongArcPoint(
+        spec: Spatial3DSpanSpec,
         t: Float,
-        evalSpine: (Float) -> Vec3
+        evalSpineX: (Float) -> Float
     ): Vec3 {
-        val clampedT = t.coerceIn(0f, 1f)
-        val z = spec.zStart + (spec.zEnd - spec.zStart) * clampedT
-        val spine = evalSpine(z)
-        val s = sin(PI * clampedT).toFloat()
+        val ct = t.coerceIn(0f, 1f)
+        val y = spec.sy + (spec.ey - spec.sy) * ct
+        val spineX = evalSpineX(y)
+        val s = sin(PI * ct).toFloat()
         val broad = sin(PI * 0.5 * s).toFloat()
         val env = (0.45f * s + 0.55f * broad).coerceIn(0f, 1f)
         return Vec3(
-            x = spine.x + spec.outerSideSign * spec.outerRailOffsetX * 0.92f * env,
-            y = spine.y + (spec.archHeight * 0.95f) * env,
-            z = z
+            x = spineX - spec.archWidthPx * 0.96f * env,
+            y = y,
+            z = spec.longRailZPx * env
         )
     }
 
     /**
-     * Builds 3D floating card anchors on alternating Left/Right wings of the galaxy runway,
-     * splitting simultaneous multi-node columns across both wings cleanly.
+     * Projects the right-side 3D floating card column with guaranteed ZERO vertical/horizontal overlap,
+     * subtle 3D perspective depth tilt, and foreground Z-pop for focused tasks!
      */
-    fun buildCardAnchors3D(
+    fun resolveRightColumnCards3D(
         timeColumns: List<TimeColumnLayout>,
-        columnZs: List<Float>,
-        evalSpine: (Float) -> Vec3
-    ): List<Spatial3DCardAnchor> {
-        val anchors = ArrayList<Spatial3DCardAnchor>(timeColumns.size * 2)
-        val wingX = 128f
-        val baseCardLiftY = 48f
-
-        timeColumns.forEachIndexed { colIdx, col ->
-            val z = columnZs[colIdx]
-            val spine = evalSpine(z)
-            if (col.nodes.size == 1) {
-                val node = col.nodes.first()
-                val sideSign = if (node.wavePosition == WavePosition.PEAK) -1f else 1f
-                val cardWorld = Vec3(
-                    x = spine.x + sideSign * wingX,
-                    y = spine.y + baseCardLiftY,
-                    z = z
-                )
-                anchors.add(
-                    Spatial3DCardAnchor(
-                        node = node,
-                        columnIndex = colIdx,
-                        columnZ = z,
-                        nodeWorld = spine,
-                        cardWorld = cardWorld,
-                        sideSign = sideSign,
-                        extraStackedCount = 0
-                    )
-                )
-            } else {
-                val leftFront = col.nodes.firstOrNull { it.wavePosition == WavePosition.PEAK && it.deckRank == 0 }
-                    ?: col.nodes.first()
-                val rightFront = col.nodes.firstOrNull { it.wavePosition == WavePosition.TROUGH && it.deckRank == 0 }
-                    ?: col.nodes.last()
-                val leftExtra = (leftFront.sameDeckSimultaneousCount - 1).coerceAtLeast(0)
-                val rightExtra = (rightFront.sameDeckSimultaneousCount - 1).coerceAtLeast(0)
-
-                anchors.add(
-                    Spatial3DCardAnchor(
-                        node = leftFront,
-                        columnIndex = colIdx,
-                        columnZ = z,
-                        nodeWorld = Vec3(spine.x - 14f, spine.y + 4f, z),
-                        cardWorld = Vec3(spine.x - wingX * 1.06f, spine.y + baseCardLiftY + 6f, z),
-                        sideSign = -1f,
-                        extraStackedCount = leftExtra
-                    )
-                )
-                if (rightFront.nodeKey != leftFront.nodeKey) {
-                    anchors.add(
-                        Spatial3DCardAnchor(
-                            node = rightFront,
-                            columnIndex = colIdx,
-                            columnZ = z,
-                            nodeWorld = Vec3(spine.x + 14f, spine.y + 4f, z),
-                            cardWorld = Vec3(spine.x + wingX * 1.06f, spine.y + baseCardLiftY + 6f, z),
-                            sideSign = 1f,
-                            extraStackedCount = rightExtra
-                        )
-                    )
-                }
-            }
-        }
-        return anchors
-    }
-
-    /**
-     * Projects 3D floating card anchors onto screen space and guarantees STRICT ZERO OVERLAP
-     * using depth-prioritized 2D separation (nearest foreground cards stay locked to their exact
-     * 3D anchor while receding cards glide cleanly clear without ever colliding!).
-     */
-    fun resolveScreenCardPositions3D(
-        anchors: List<Spatial3DCardAnchor>,
+        columnYs: List<Float>,
+        columnHeightsPx: List<Float>,
+        cardLeftScreenX: Float,
+        cardWidthPx: Float,
         camera: Camera3DProjection,
-        baseCardWidthPx: Float,
-        baseCardHeightPx: Float,
-        topBoundPx: Float,
-        bottomBoundPx: Float,
-        sidePadPx: Float,
-        minGapPx: Float,
-        focusedTaskId: Long? = null,
-        maxVisibleCards: Int = 14
-    ): List<ResolvedScreenCard3D> {
-        if (anchors.isEmpty()) return emptyList()
+        densityPx: Float,
+        evalSpineX: (Float) -> Float,
+        focusedTaskId: Long? = null
+    ): List<ResolvedCard3D> {
+        if (timeColumns.isEmpty()) return emptyList()
+        val padCull = 160f * densityPx
+        val resolved = ArrayList<ResolvedCard3D>(timeColumns.size)
 
-        data class RawProj(
-            val anchor: Spatial3DCardAnchor,
-            val nodeProj: ProjectedPoint,
-            val cardProj: ProjectedPoint,
-            val widthPx: Float,
-            val heightPx: Float,
-            val scale: Float,
-            val alpha: Float,
-            val priority: Int
-        )
+        // Concave cockpit 3D panel tilt: under positive yaw (+24°), right cards angle gently toward the viewer!
+        val baseRotY = (-camera.state.yawDeg * 0.24f).coerceIn(-10f, 10f)
 
-        val nearFadeStart = camera.nearPlane + 42f
-        val nearFadeFull = camera.nearPlane + 135f
-        val farFadeStart = 1280f
-        val farFadeEnd = 1950f
+        for (idx in timeColumns.indices) {
+            val col = timeColumns[idx]
+            val wy = columnYs[idx]
+            val h = columnHeightsPx[idx]
+            val nodeX = evalSpineX(wy)
+            val isFocused = focusedTaskId != null && col.nodes.any { it.taskWithDetails.task.id == focusedTaskId }
 
-        val visibleRaw = anchors.mapNotNull { a ->
-            val np = camera.project(a.nodeWorld)
-            val cp = camera.project(a.cardWorld)
-            if (!np.visible || !cp.visible) return@mapNotNull null
-            if (cp.cameraZ > farFadeEnd || cp.cameraZ < nearFadeStart) return@mapNotNull null
+            // Project exact 3D node on spine (z = 0, or gently forward if focused)
+            val nodeZ = if (isFocused) -8f * densityPx else 0f
+            val nodeProj = camera.project(Vec3(nodeX, wy, nodeZ))
+            if (!nodeProj.visible) continue
+            if (nodeProj.screenY + h < -padCull || nodeProj.screenY - h > camera.viewportHeightPx + padCull) continue
 
-            val nearAlpha = ((cp.cameraZ - nearFadeStart) / (nearFadeFull - nearFadeStart)).coerceIn(0f, 1f)
-            val farAlpha = (1f - (cp.cameraZ - farFadeStart) / (farFadeEnd - farFadeStart)).coerceIn(0f, 1f)
-            val depthAlpha = min(nearAlpha, farAlpha)
-            if (depthAlpha < 0.08f) return@mapNotNull null
-
-            val scale = cp.perspScale.coerceIn(0.68f, 1.04f)
-            val w = baseCardWidthPx * scale
-            val h = baseCardHeightPx * scale
-            // Quick coarse vertical frustum cull
-            if (cp.screenY + h < topBoundPx - 80f || cp.screenY - h > bottomBoundPx + 80f) return@mapNotNull null
-
-            val isFocused = focusedTaskId != null && a.node.taskWithDetails.task.id == focusedTaskId
-            RawProj(
-                anchor = a,
-                nodeProj = np,
-                cardProj = cp,
-                widthPx = w,
-                heightPx = h,
-                scale = scale,
-                alpha = if (isFocused) max(depthAlpha, 0.96f) else depthAlpha,
-                priority = if (isFocused) 0 else 1
-            )
-        }.sortedWith(
-            compareBy<RawProj>({ it.priority }, { it.cardProj.cameraZ })
-        ).take(maxVisibleCards)
-
-        val placedRects = ArrayList<GeoRect>(visibleRaw.size)
-        val resolved = ArrayList<ResolvedScreenCard3D>(visibleRaw.size)
-
-        val minX = sidePadPx
-        val maxXLimit = (camera.viewportWidthPx - sidePadPx).coerceAtLeast(minX + baseCardWidthPx)
-        val safeBottom = (bottomBoundPx).coerceAtLeast(topBoundPx + baseCardHeightPx)
-
-        for (item in visibleRaw) {
-            val w = item.widthPx
-            val h = item.heightPx
-            val sideSign = item.anchor.sideSign
-            // Anchor card's inner edge cleanly near the projected 3D wing point (keeping cards away from center spine!)
-            val desiredLeft = if (sideSign < 0f) {
-                (item.cardProj.screenX - w * 0.72f)
-            } else {
-                (item.cardProj.screenX - w * 0.28f)
-            }.coerceIn(minX, (maxXLimit - w).coerceAtLeast(minX))
-            val desiredTop = (item.cardProj.screenY - h * 0.55f)
-                .coerceIn(topBoundPx, (safeBottom - h).coerceAtLeast(topBoundPx))
-
-            var bestLeft = desiredLeft
-            var bestTop = desiredTop
-            var foundClean = false
-
-            // Try ideal spot first, then compact grid offsets preferring same wing & minimal tether stretch!
-            val dyOffsets = floatArrayOf(0f, -1f, 1f, -2f, 2f, -3f, 3f, -4f)
-            val dxOffsets = if (sideSign < 0f) floatArrayOf(0f, -0.25f, 0.22f, -0.5f) else floatArrayOf(0f, 0.25f, -0.22f, 0.5f)
-
-            var bestDist = Float.POSITIVE_INFINITY
-            for (dyMul in dyOffsets) {
-                for (dxMul in dxOffsets) {
-                    val candLeft = (desiredLeft + dxMul * w).coerceIn(minX, (maxXLimit - w).coerceAtLeast(minX))
-                    val candTop = (desiredTop + dyMul * (h + minGapPx))
-                        .coerceIn(topBoundPx, (safeBottom - h).coerceAtLeast(topBoundPx))
-                    val candRect = GeoRect(candLeft, candTop, candLeft + w, candTop + h)
-                    val expanded = candRect.expanded(minGapPx * 0.5f)
-                    val hits = placedRects.any { it.intersects(expanded) }
-                    if (!hits) {
-                        val dist = hypot(candLeft - desiredLeft, (candTop - desiredTop) * 1.15f)
-                        if (dist < bestDist) {
-                            bestDist = dist
-                            bestLeft = candLeft
-                            bestTop = candTop
-                            foundClean = true
-                        }
-                    }
-                }
-            }
-
-            if (!foundClean) {
-                // Skip overcrowded far-horizon card instead of ever causing overlap!
-                if (item.priority > 0) continue
-            }
-
-            val finalRect = GeoRect(bestLeft, bestTop, bestLeft + w, bestTop + h)
-            placedRects.add(finalRect)
-
-            // Subtle inward cockpit tilt: left-wing cards tilt +8deg toward viewer, right-wing -8deg!
-            val yawInfluence = (camera.state.yawDeg * 0.14f).coerceIn(-6f, 6f)
-            val rotY = (-sideSign * 7.5f + yawInfluence).coerceIn(-14f, 14f)
-
-            // Tether dock point on the card's inner edge facing the central 3D spine
-            val dockX = if (sideSign < 0f) bestLeft + w else bestLeft
-            val dockY = bestTop + h * 0.58f
+            // Card sits cleanly in the dedicated right-side gallery column at the exact projected node Y,
+            // floating gently in 3D Z-depth (focused card pops physically forward toward the viewer!).
+            val cardTop = nodeProj.screenY - h * 0.5f
+            val popScale = if (isFocused) 1.03f else 1.0f
+            val edgeFadeTop = ((nodeProj.screenY + h * 0.6f) / (36f * densityPx)).coerceIn(0f, 1f)
+            val edgeFadeBot = (((camera.viewportHeightPx - nodeProj.screenY) + h * 0.6f) / (36f * densityPx)).coerceIn(0f, 1f)
+            val alpha = min(edgeFadeTop, edgeFadeBot).coerceIn(0.15f, 1f)
+            val popShiftX = if (isFocused) -4f * densityPx else 0f
+            val actualLeft = cardLeftScreenX + popShiftX
 
             resolved.add(
-                ResolvedScreenCard3D(
-                    node = item.anchor.node,
-                    columnIndex = item.anchor.columnIndex,
-                    extraStackedCount = item.anchor.extraStackedCount,
-                    sideSign = sideSign,
-                    screenLeft = bestLeft,
-                    screenTop = bestTop,
-                    widthPx = w,
+                ResolvedCard3D(
+                    columnIndex = idx,
+                    column = col,
+                    screenLeft = actualLeft,
+                    screenTop = cardTop,
+                    widthPx = cardWidthPx,
                     heightPx = h,
-                    scale = item.scale,
-                    alpha = item.alpha,
-                    cameraZ = item.cardProj.cameraZ,
-                    rotationYDeg = rotY,
-                    dockScreenX = dockX,
-                    dockScreenY = dockY,
-                    nodeScreenX = item.nodeProj.screenX,
-                    nodeScreenY = item.nodeProj.screenY
+                    scale = popScale,
+                    alpha = alpha,
+                    cameraZ = if (isFocused) nodeProj.cameraZ - 40f else nodeProj.cameraZ,
+                    rotationYDeg = if (isFocused) baseRotY * 0.4f else baseRotY,
+                    nodeScreenX = nodeProj.screenX,
+                    nodeScreenY = nodeProj.screenY,
+                    tetherDockX = actualLeft,
+                    tetherDockY = nodeProj.screenY,
+                    isFocusedPop = isFocused
                 )
             )
         }
 
-        // Return Far-to-Near Painter's Order so nearer foreground cards always layer cleanly over distant ones!
-        return resolved.sortedByDescending { it.cameraZ }
+        // Strict non-overlap verification pass (in case extreme pitch slightly compresses adjacent projected Ys)
+        val minGapPx = 7f * densityPx
+        val sortedByY = resolved.sortedBy { it.screenTop }.toMutableList()
+        for (i in 1 until sortedByY.size) {
+            val prev = sortedByY[i - 1]
+            val cur = sortedByY[i]
+            val minTop = prev.screenTop + prev.heightPx + minGapPx
+            if (cur.screenTop < minTop) {
+                val shift = minTop - cur.screenTop
+                sortedByY[i] = cur.copy(
+                    screenTop = minTop,
+                    tetherDockY = cur.tetherDockY + shift
+                )
+            }
+        }
+        return sortedByY
+    }
+
+    private fun smootherstep(edge0: Float, edge1: Float, x: Float): Float {
+        if (edge1 <= edge0 + 1e-4f) return if (x >= edge1) 1f else 0f
+        val u = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+        return u * u * u * (u * (u * 6f - 15f) + 10f)
     }
 }

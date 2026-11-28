@@ -36,7 +36,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -49,6 +51,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -66,6 +69,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
@@ -103,10 +107,11 @@ import androidx.compose.ui.zIndex
 import com.waveline.timeline.domain.layout.Camera3DPreset
 import com.waveline.timeline.domain.layout.Camera3DProjection
 import com.waveline.timeline.domain.layout.Camera3DState
+import com.waveline.timeline.domain.layout.GeoPoint
 import com.waveline.timeline.domain.layout.ProjectedPoint
-import com.waveline.timeline.domain.layout.ResolvedScreenCard3D
-import com.waveline.timeline.domain.layout.Spatial3DBridgeSpec
 import com.waveline.timeline.domain.layout.Spatial3DEngine
+import com.waveline.timeline.domain.layout.Spatial3DSpanSpec
+import com.waveline.timeline.domain.layout.StarBridgeGeometry
 import com.waveline.timeline.domain.layout.Vec3
 import com.waveline.timeline.domain.model.TaskUrgency
 import com.waveline.timeline.domain.model.TimeColumnLayout
@@ -121,46 +126,75 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private const val S3D_MIN_ZOOM = 0.58f
-private const val S3D_MAX_ZOOM = 1.85f
-private const val S3D_MIN_PITCH = 13f
-private const val S3D_MAX_PITCH = 68f
-private const val S3D_MAX_YAW = 44f
+private const val S3D_MIN_ZOOM = 0.62f
+private const val S3D_MAX_ZOOM = 1.75f
+private const val S3D_MAX_YAW = 40f
+private const val S3D_MAX_PITCH = 14f
 
 @Immutable
-private data class Spatial3DCardUiModel(
-    val nodeKey: String,
-    val taskId: Long,
-    val columnIndex: Int,
-    val title: String,
-    val timeClockOnly: String,
-    val countdownText: String,
-    val categoryName: String?,
-    val categoryColorArgb: Long,
-    val isStart: Boolean,
-    val isPaired: Boolean,
-    val isCompleted: Boolean,
-    val isDimmed: Boolean,
-    val urgency: TaskUrgency,
-    val completedSubtasks: Int,
-    val totalSubtasks: Int,
-    val extraStackedCount: Int,
-    val isFocused: Boolean
-)
+private sealed interface Spatial3DColumnUiModel {
+    val key: String
+    val columnIndex: Int
 
-private data class StarDustParticle(
+    @Immutable
+    data class Single(
+        override val key: String,
+        override val columnIndex: Int,
+        val taskId: Long,
+        val title: String,
+        val timeClockOnly: String,
+        val shortTypeLabel: String,
+        val countdownText: String,
+        val categoryName: String?,
+        val categoryColorArgb: Long,
+        val isStart: Boolean,
+        val isPaired: Boolean,
+        val isCompleted: Boolean,
+        val isDimmed: Boolean,
+        val urgency: TaskUrgency,
+        val completedSubtasks: Int,
+        val totalSubtasks: Int,
+        val isFocused: Boolean
+    ) : Spatial3DColumnUiModel
+
+    @Immutable
+    data class Group(
+        override val key: String,
+        override val columnIndex: Int,
+        val clockOnly: String,
+        val totalNodeCount: Int,
+        val allDimmed: Boolean,
+        val anyFocused: Boolean,
+        val rows: List<GroupRow>
+    ) : Spatial3DColumnUiModel
+
+    @Immutable
+    data class GroupRow(
+        val taskId: Long,
+        val title: String,
+        val shortTypeLabel: String,
+        val countdownText: String,
+        val categoryName: String?,
+        val categoryColorArgb: Long,
+        val isStart: Boolean,
+        val isCompleted: Boolean,
+        val isDimmed: Boolean
+    )
+}
+
+private data class StarDust3D(
     val nx: Float,
     val ny: Float,
     val depth: Float,
@@ -168,22 +202,27 @@ private data class StarDustParticle(
     val alpha: Float
 )
 
-private data class ProjectedBridgeSample(
-    val spec: Spatial3DBridgeSpec,
+private data class ProjectedSpan3D(
+    val spec: Spatial3DSpanSpec,
     val centerCamZ: Float,
-    val pts: List<ProjectedPoint>
+    val hitPts: List<ProjectedPoint>
 )
 
 /**
- * WaveLine v7.0.0 — 120fps True 3D Perspective Galaxy Runway Timeline.
+ * WaveLine v7.1.0 — 120fps Architectural 3D Glass Relief Timeline.
  *
- * - Real right-handed 3D camera projection with exact near-plane clipping & depth-sorted rendering.
- * - Multi-target Star Bridges fan across 5 3D azimuthal sky planes (-55, -31, 0, +31, +55 deg)
- *   with glossy floor reflections and <= 2 inner layers per fan plane.
- * - Long-span tasks glide along elevated outer 3D orbital rails (ZERO crossing with regular Star Bridges).
- * - Floating holographic pebble-capsule cards dock on left/right 3D wings with strict zero-overlap resolution.
- * - 1-finger vertical = inertial time flight along +Z; 1-finger horizontal = free 3D yaw orbit;
- *   2-finger pinch = zoom; 2-finger vertical = pitch tilt; 3 one-tap camera presets (斜视 / 穿越 / 俯视).
+ * Clean dual-zone 3D stage built specifically for smartphone ergonomics:
+ * - Left ~44%: Pure unobstructed 3D luminous timeline sculpture stage.
+ *   • In `山峦峰`/`潮汐波`/`丝带阶`/`节拍脉`: pure 3D Z-depth extruded layered wave ribbons (max 3 layers +
+ *     subtle translucent glass ribbon walls + C2 endpoint turnouts — ZERO random sky hoops!).
+ *   • In `星桥轨`: sleek straight 3D glass spine + multi-plane 3D Rainbow Star Bridges (`z = -24, 0, +28dp`),
+ *     strictly <= 2 inner layers per depth plane & 0 crossings!
+ *   • Long-span tasks float on a dedicated foreground outer 3D Z-rail with one-tap jump pills (0 crossings).
+ * - Right ~54%: Wide, crisp, ZERO-overlap 3D floating pebble-capsule cards (~195dp+ wide, full Chinese legibility)
+ *   connected straight left by clean horizontal 3D light beams (0 spiderweb crossings).
+ * - Gestures: Direction-locked 1-finger vertical = smooth inertial chronological scroll; 1-finger horizontal =
+ *   free 3D yaw orbit (`-40°..+40°`); 2-finger pinch = zoom; 2-finger vertical = subtle pitch tilt;
+ *   bottom-left presets (`立体` / `侧翼` / `平视`) + compass reset.
  */
 @Composable
 fun Spatial3DTimelineView(
@@ -203,11 +242,12 @@ fun Spatial3DTimelineView(
     val waveColors = LocalWaveLineColors.current
     val density = LocalDensity.current
     val densityPx = density.density
+    val fontScaleFactor = density.fontScale.coerceIn(1f, 1.28f)
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
     val textMeasurer = rememberTextMeasurer()
 
-    // Smooth curve-style morphing in 3D space (supports all 5 styles!)
+    // Smooth curve-style morphing in 3D space across all 5 styles
     var previousStyle by remember { mutableStateOf(curveStyle) }
     var activeStyle by remember { mutableStateOf(curveStyle) }
     val styleMorphAnim = remember { Animatable(1f) }
@@ -220,9 +260,13 @@ fun Spatial3DTimelineView(
         }
     }
     val morphProgress = styleMorphAnim.value
+    val horizonArchFactor = remember(previousStyle, activeStyle, morphProgress) {
+        val prevH = if (previousStyle == WaveCurveStyle.HORIZON_ARC) 1f else 0f
+        val curH = if (activeStyle == WaveCurveStyle.HORIZON_ARC) 1f else 0f
+        prevH + (curH - prevH) * morphProgress
+    }
 
-    // Ambient luminous animations (60–120fps GPU-friendly infinite clock)
-    val infiniteTransition = rememberInfiniteTransition(label = "spatial3d_ambient")
+    val infiniteTransition = rememberInfiniteTransition(label = "spatial3d_relief_ambient")
     val pulseProgressState = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
@@ -236,141 +280,138 @@ fun Spatial3DTimelineView(
         label = "s3d_flow"
     )
 
-    // Precompute world-space Z geometry whenever layout changes (ZERO allocation on camera pan/orbit!)
     val timeColumns = remember(layout) {
         layout.timeColumns.ifEmpty {
             layout.nodes.mapIndexed { idx, n -> TimeColumnLayout(idx, n.timestampMillis, n.xDp, listOf(n)) }
         }
     }
-    val columnZs = remember(timeColumns, layout.startOffsetDp) {
-        timeColumns.map { Spatial3DEngine.mapLayoutXToWorldZ(it.xDp, layout.startOffsetDp) }
-    }
-    val nowZ = remember(layout.nowXDp, layout.startOffsetDp) {
-        Spatial3DEngine.mapLayoutXToWorldZ(layout.nowXDp, layout.startOffsetDp)
-    }
-    val startZ = 0f
-    val halfWaveZ = layout.halfWaveLengthDp * Spatial3DEngine.WORLD_Z_PER_LAYOUT_DP
-    val minWorldZ = remember(columnZs, nowZ) {
-        min(columnZs.firstOrNull() ?: 0f, nowZ) - 180f
-    }
-    val maxWorldZ = remember(columnZs, nowZ) {
-        max(columnZs.lastOrNull() ?: 0f, nowZ) + 220f
+    val nodesByTaskAndType = remember(layout.nodes) {
+        layout.nodes.associateBy { it.taskWithDetails.task.id to it.nodeType }
     }
 
-    val spatialBridges = remember(layout.spanArcs, layout.startOffsetDp, nowMillis / 60_000L, focusedTaskId) {
-        Spatial3DEngine.buildSpatial3DBridges(
-            spanArcs = layout.spanArcs,
-            startOffsetDp = layout.startOffsetDp,
-            nowMillis = nowMillis,
-            focusedTaskId = focusedTaskId
-        )
+    val zoneId = remember { ZoneId.systemDefault() }
+    val clockFormatter = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA) }
+    val nowMinuteBucket = nowMillis / 60_000L
+    val nowClockText = remember(nowMinuteBucket) {
+        Instant.ofEpochMilli(nowMinuteBucket * 60_000L).atZone(zoneId).format(clockFormatter)
     }
-
-    // 3D Camera State (Animatable-backed for butter-smooth inertial fling & preset swoops!)
-    var activePreset by remember { mutableStateOf(Camera3DPreset.GOLDEN) }
-    val focusZAnim = remember { Animatable(nowZ) }
-    val yawAnim = remember { Animatable(Camera3DPreset.GOLDEN.yawDeg) }
-    val pitchAnim = remember { Animatable(Camera3DPreset.GOLDEN.pitchDeg) }
-    val distanceAnim = remember { Animatable(Camera3DPreset.GOLDEN.distance) }
-    val lookAheadAnim = remember { Animatable(Camera3DPreset.GOLDEN.lookAheadZ) }
-    val fovAnim = remember { Animatable(Camera3DPreset.GOLDEN.fovFactor) }
-    var zoomScale by remember { mutableFloatStateOf(1f) }
-    var hasInitializedCamera by remember { mutableStateOf(false) }
-    var cameraFlyJob by remember { mutableStateOf<Job?>(null) }
-    var flingJob by remember { mutableStateOf<Job?>(null) }
-
-    fun flyToPreset(preset: Camera3DPreset) {
-        activePreset = preset
-        cameraFlyJob?.cancel()
-        cameraFlyJob = coroutineScope.launch {
-            val spec = spring<Float>(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow)
-            launch { yawAnim.animateTo(preset.yawDeg, spec) }
-            launch { pitchAnim.animateTo(preset.pitchDeg, spec) }
-            launch { distanceAnim.animateTo(preset.distance, spec) }
-            launch { lookAheadAnim.animateTo(preset.lookAheadZ, spec) }
-            launch { fovAnim.animateTo(preset.fovFactor, spec) }
+    val todayDate = remember(nowMinuteBucket) {
+        Instant.ofEpochMilli(nowMinuteBucket * 60_000L).atZone(zoneId).toLocalDate()
+    }
+    val isNewDayFlags = remember(timeColumns, zoneId) {
+        var lastDate: LocalDate? = null
+        timeColumns.map { col ->
+            val d = Instant.ofEpochMilli(col.timestampMillis).atZone(zoneId).toLocalDate()
+            val isNew = d != lastDate
+            lastDate = d
+            isNew
         }
     }
+    val dayLabelsByColIdx = remember(timeColumns, isNewDayFlags, todayDate, zoneId) {
+        val map = LinkedHashMap<Int, Pair<String, Boolean>>()
+        timeColumns.forEachIndexed { idx, col ->
+            if (isNewDayFlags[idx]) {
+                val d = Instant.ofEpochMilli(col.timestampMillis).atZone(zoneId).toLocalDate()
+                map[idx] = UrgencyCalculator.formatDayBadge(d, todayDate) to (d == todayDate)
+            }
+        }
+        map
+    }
 
-    fun flyToWorldZ(targetZ: Float) {
-        val clamped = targetZ.coerceIn(minWorldZ, maxWorldZ)
-        flingJob?.cancel()
-        flingJob = coroutineScope.launch {
-            focusZAnim.animateTo(
-                targetValue = clamped,
-                animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
-            )
-        }
+    // Card height budgeting (identical generous non-clipping heights as vertical mode!)
+    val singleCardHeightDp = (72f * fontScaleFactor).dp
+    val groupHeaderHeightDp = (22f * fontScaleFactor).dp
+    val groupRowHeightDp = (40f * fontScaleFactor).dp
+    val groupFooterHeightDp = (22f * fontScaleFactor).dp
+    fun columnCardHeightDp(col: TimeColumnLayout): Dp = if (col.nodes.size == 1) {
+        singleCardHeightDp
+    } else {
+        val visibleRows = min(col.nodes.size, 3)
+        val extraFooter = if (col.nodes.size > 3) groupFooterHeightDp else 0.dp
+        groupHeaderHeightDp + groupRowHeightDp * visibleRows + extraFooter + 12.dp
+    }
+    val columnHeightsPx = remember(timeColumns, fontScaleFactor, density) {
+        timeColumns.map { with(density) { columnCardHeightDp(it).toPx() } }
     }
 
-    // Initial snap to NOW
-    LaunchedEffect(layout.nodes.isNotEmpty(), nowZ) {
-        if (!hasInitializedCamera && layout.nodes.isNotEmpty()) {
-            hasInitializedCamera = true
-            focusZAnim.snapTo(nowZ.coerceIn(minWorldZ, maxWorldZ))
-        }
-    }
-    LaunchedEffect(scrollToNowSignal, nowZ) {
-        scrollToNowSignal.collect { flyToWorldZ(nowZ) }
-    }
-    LaunchedEffect(scrollToXSignal, layout.startOffsetDp) {
-        scrollToXSignal.collect { targetXDp ->
-            flyToWorldZ(Spatial3DEngine.mapLayoutXToWorldZ(targetXDp, layout.startOffsetDp))
-        }
-    }
-    // Auto-frame focused task smoothly when user focuses a Star Bridge or node!
-    LaunchedEffect(focusedTaskId) {
-        val fid = focusedTaskId ?: return@LaunchedEffect
-        val bridge = spatialBridges.firstOrNull { it.arc.taskId == fid }
-        if (bridge != null) {
-            val target = if (bridge.isLongOuterRail) bridge.zStart else (bridge.zStart + bridge.zEnd) * 0.5f - 60f
-            flyToWorldZ(target)
-        } else {
-            val node = layout.nodes.firstOrNull { it.taskWithDetails.task.id == fid }
-            if (node != null) {
-                flyToWorldZ(Spatial3DEngine.mapLayoutXToWorldZ(node.xDp, layout.startOffsetDp) - 40f)
+    // Build @Immutable UI models once per task/minute update (ZERO camera/scroll dependency!)
+    val columnUiModels = remember(timeColumns, nowMinuteBucket, focusedTaskId) {
+        timeColumns.mapIndexed { idx, col ->
+            if (col.nodes.size == 1) {
+                val n = col.nodes.first()
+                val t = n.taskWithDetails.task
+                val c = n.taskWithDetails.category
+                Spatial3DColumnUiModel.Single(
+                    key = n.nodeKey,
+                    columnIndex = idx,
+                    taskId = t.id,
+                    title = t.title,
+                    timeClockOnly = Instant.ofEpochMilli(n.timestampMillis).atZone(zoneId).format(clockFormatter),
+                    shortTypeLabel = n.nodeType.shortLabel,
+                    countdownText = UrgencyCalculator.formatCountdown(n.timestampMillis, nowMillis, n.nodeType, t.isCompleted),
+                    categoryName = c?.name,
+                    categoryColorArgb = c?.colorHex ?: 0xFF38BDF8L,
+                    isStart = n.nodeType == TimelineNodeType.START,
+                    isPaired = n.isPaired,
+                    isCompleted = t.isCompleted,
+                    isDimmed = n.isDimmed,
+                    urgency = n.urgency,
+                    completedSubtasks = n.taskWithDetails.completedSubtaskCount,
+                    totalSubtasks = n.taskWithDetails.totalSubtaskCount,
+                    isFocused = focusedTaskId == t.id
+                )
+            } else {
+                Spatial3DColumnUiModel.Group(
+                    key = "s3d_grp_${col.columnIndex}_${col.timestampMillis}",
+                    columnIndex = idx,
+                    clockOnly = Instant.ofEpochMilli(col.timestampMillis).atZone(zoneId).format(clockFormatter),
+                    totalNodeCount = col.nodes.size,
+                    allDimmed = col.nodes.all { it.isDimmed },
+                    anyFocused = focusedTaskId != null && col.nodes.any { it.taskWithDetails.task.id == focusedTaskId },
+                    rows = col.nodes.take(3).map { n ->
+                        val t = n.taskWithDetails.task
+                        val c = n.taskWithDetails.category
+                        Spatial3DColumnUiModel.GroupRow(
+                            taskId = t.id,
+                            title = t.title,
+                            shortTypeLabel = n.nodeType.shortLabel,
+                            countdownText = UrgencyCalculator.formatCountdown(n.timestampMillis, nowMillis, n.nodeType, t.isCompleted),
+                            categoryName = c?.name,
+                            categoryColorArgb = c?.colorHex ?: 0xFF38BDF8L,
+                            isStart = n.nodeType == TimelineNodeType.START,
+                            isCompleted = t.isCompleted,
+                            isDimmed = n.isDimmed
+                        )
+                    }
+                )
             }
         }
     }
 
-    // Deterministic cosmic starfield particles
+    // Subtle cosmic star dust (minimal & serene)
     val starField = remember {
-        List(58) { i ->
-            val seed1 = sin(i * 12.9898 + 4.1414) * 43758.5453
-            val seed2 = sin(i * 78.233 + 1.618) * 19283.719
-            val seed3 = sin(i * 39.425 + 9.21) * 8491.32
-            val fx = (seed1 - kotlin.math.floor(seed1)).toFloat()
-            val fy = (seed2 - kotlin.math.floor(seed2)).toFloat() * 0.72f
-            val fz = (seed3 - kotlin.math.floor(seed3)).toFloat()
-            StarDustParticle(
-                nx = fx,
-                ny = fy,
-                depth = 0.25f + fz * 0.75f,
-                radiusDp = 0.8f + fz * 1.4f,
-                alpha = 0.16f + fz * 0.42f
-            )
+        List(36) { i ->
+            val s1 = sin(i * 12.9898 + 4.1414) * 43758.5453
+            val s2 = sin(i * 78.233 + 1.618) * 19283.719
+            val s3 = sin(i * 39.425 + 9.21) * 8491.32
+            val fx = (s1 - kotlin.math.floor(s1)).toFloat()
+            val fy = (s2 - kotlin.math.floor(s2)).toFloat()
+            val fz = (s3 - kotlin.math.floor(s3)).toFloat()
+            StarDust3D(fx, fy, 0.25f + fz * 0.75f, 0.75f + fz * 1.15f, 0.14f + fz * 0.28f)
         }
     }
 
-    val nowMinuteBucket = nowMillis / 60_000L
-    val zoneId = remember { ZoneId.systemDefault() }
-    val clockFormatter = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA) }
-    val nowClockText = remember(nowMinuteBucket) {
-        Instant.ofEpochMilli(nowMinuteBucket * 60_000L).atZone(zoneId).format(clockFormatter)
-    }
-
-    // Premeasured tiny text labels (cluster counts, day gates, NOW badge)
     val countTextStyle = remember(waveColors.waveBaseStart) {
         TextStyle(
-            fontSize = 8.5.sp,
-            lineHeight = 9.5.sp,
+            fontSize = 8.sp,
+            lineHeight = 9.sp,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Black,
             color = waveColors.waveBaseStart
         )
     }
     val dayTextStyle = remember {
-        TextStyle(fontSize = 9.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold)
+        TextStyle(fontSize = 9.5.sp, lineHeight = 11.5.sp, fontWeight = FontWeight.Bold)
     }
     val nowTextStyle = remember {
         TextStyle(fontSize = 9.5.sp, lineHeight = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
@@ -384,181 +425,290 @@ fun Spatial3DTimelineView(
         }
         map
     }
-    val dayLayouts = remember(layout.dayMarkers, dayTextStyle, textMeasurer) {
-        layout.dayMarkers.map { m -> m to textMeasurer.measure(m.label, dayTextStyle) }
+    val dayBadgeLayouts = remember(dayLabelsByColIdx, dayTextStyle, textMeasurer) {
+        dayLabelsByColIdx.mapValues { (_, pair) -> pair to textMeasurer.measure(pair.first, dayTextStyle) }
     }
     val nowBadgeLayout = remember(nowClockText, nowTextStyle, textMeasurer) {
         textMeasurer.measure("此刻 $nowClockText", nowTextStyle)
     }
 
-    // Build @Immutable card UI models (NO camera dependency -> 0 recomposition waste!)
-    val cardUiModels = remember(layout.nodes, nowMinuteBucket, focusedTaskId) {
-        layout.nodes.associate { node ->
-            val task = node.taskWithDetails.task
-            val cat = node.taskWithDetails.category
-            val clock = Instant.ofEpochMilli(node.timestampMillis).atZone(zoneId).format(clockFormatter)
-            val countdown = UrgencyCalculator.formatCountdown(
-                targetMillis = node.timestampMillis,
-                nowMillis = nowMillis,
-                nodeType = node.nodeType,
-                isCompleted = task.isCompleted
-            )
-            node.nodeKey to Spatial3DCardUiModel(
-                nodeKey = node.nodeKey,
-                taskId = task.id,
-                columnIndex = node.columnIndex,
-                title = task.title,
-                timeClockOnly = clock,
-                countdownText = countdown,
-                categoryName = cat?.name,
-                categoryColorArgb = cat?.colorHex ?: 0xFF38BDF8L,
-                isStart = node.nodeType == TimelineNodeType.START,
-                isPaired = node.isPaired,
-                isCompleted = task.isCompleted,
-                isDimmed = node.isDimmed,
-                urgency = node.urgency,
-                completedSubtasks = node.taskWithDetails.completedSubtaskCount,
-                totalSubtasks = node.taskWithDetails.totalSubtaskCount,
-                extraStackedCount = (node.sameDeckSimultaneousCount - 1).coerceAtLeast(0),
-                isFocused = focusedTaskId == task.id
-            )
+    // 3D Camera & Smooth Inertial Scroll State
+    var activePreset by remember { mutableStateOf(Camera3DPreset.SCULPTED) }
+    val scrollYAnim = remember { Animatable(0f) }
+    val yawAnim = remember { Animatable(Camera3DPreset.SCULPTED.yawDeg) }
+    val pitchAnim = remember { Animatable(Camera3DPreset.SCULPTED.pitchDeg) }
+    val focalAnim = remember { Animatable(Camera3DPreset.SCULPTED.focalFactor) }
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var hasAutoCenteredNow by remember { mutableStateOf(false) }
+    var presetFlyJob by remember { mutableStateOf<Job?>(null) }
+    var scrollFlingJob by remember { mutableStateOf<Job?>(null) }
+
+    fun flyToPreset(preset: Camera3DPreset) {
+        activePreset = preset
+        presetFlyJob?.cancel()
+        presetFlyJob = coroutineScope.launch {
+            val spec = spring<Float>(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow)
+            launch { yawAnim.animateTo(preset.yawDeg, spec) }
+            launch { pitchAnim.animateTo(preset.pitchDeg, spec) }
+            launch { focalAnim.animateTo(preset.focalFactor, spec) }
         }
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val viewportWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(320f)
         val viewportHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(320f)
-        val isCompactLandscape = maxHeight < 360.dp
+        val isDarkCanvas = waveColors.canvasBackgroundTop.luminance() < 0.45f
 
-        val baseCardWidthDp = if (isCompactLandscape) 142.dp else 154.dp
-        val baseCardHeightDp = if (isCompactLandscape) 56.dp else 64.dp
-        val baseCardWidthPx = with(density) { baseCardWidthDp.toPx() }
-        val baseCardHeightPx = with(density) { baseCardHeightDp.toPx() }
+        // Dual-Zone Architectural Stage Proportions:
+        // Left ~44%: Unobstructed 3D Architectural Glass Stage (3 disjoint Z-depth corridors + long outer rail);
+        // Right ~54%: Wide crisp 3D Floating Card Gallery!
+        val spineAnchorScreenX = (viewportWidthPx * 0.39f).coerceIn(124f * densityPx, 176f * densityPx)
+        val waveAmpXPx = (spineAnchorScreenX * 0.145f).coerceIn(11f * densityPx, 20f * densityPx)
+        val cardLeftScreenX = spineAnchorScreenX + waveAmpXPx + 18f * densityPx
+        val cardRightMarginPx = 11f * densityPx
+        val cardWidthPx = (viewportWidthPx - cardLeftScreenX - cardRightMarginPx).coerceAtLeast(166f * densityPx)
+        val cardWidthDp = with(density) { cardWidthPx.toDp() }
+        val maxLeftArchPx = (spineAnchorScreenX - waveAmpXPx - 14f * densityPx).coerceIn(58f * densityPx, 112f * densityPx)
 
-        val cameraState = Camera3DState(
-            focusZ = focusZAnim.value,
-            yawDeg = yawAnim.value,
-            pitchDeg = pitchAnim.value,
-            distance = distanceAnim.value,
-            lookAheadZ = lookAheadAnim.value,
-            fovFactor = fovAnim.value,
-            zoomScale = zoomScale
+        // Vertical chronological flow spacing (GUARANTEED 0 card overlap!)
+        val verticalScaleRatio = 0.78f * zoomScale
+        val topFloorPx = 30f * densityPx
+        val dayHeaderBandPx = (28f * fontScaleFactor) * densityPx
+        val minCardGapPx = 10f * densityPx
+        val startOffsetY = topFloorPx + dayHeaderBandPx + with(density) { singleCardHeightDp.toPx() * 0.5f }
+        val halfWaveY = layout.halfWaveLengthDp * verticalScaleRatio * densityPx
+
+        fun rawMapY(xDp: Float): Float =
+            startOffsetY + (xDp - layout.startOffsetDp) * verticalScaleRatio * densityPx
+
+        val flowResolution = remember(timeColumns, columnHeightsPx, isNewDayFlags, zoomScale, densityPx, fontScaleFactor) {
+            StarBridgeGeometry.resolveVerticalColumnYs(
+                rawColumnYs = timeColumns.map { rawMapY(it.xDp) },
+                columnHeightsPx = columnHeightsPx,
+                isNewDayFlags = isNewDayFlags,
+                dayHeaderBandPx = dayHeaderBandPx,
+                minCardGapPx = minCardGapPx,
+                topFloorPx = topFloorPx
+            )
+        }
+        val columnYs = flowResolution.columnYs
+
+        fun mapResolvedY(xDp: Float): Float {
+            if (timeColumns.isEmpty()) return rawMapY(xDp)
+            val firstCol = timeColumns.first()
+            if (xDp <= firstCol.xDp) {
+                return (columnYs.first() - (firstCol.xDp - xDp) * verticalScaleRatio * densityPx)
+                    .coerceAtLeast(22f * densityPx)
+            }
+            val lastIdx = timeColumns.lastIndex
+            val lastCol = timeColumns[lastIdx]
+            if (xDp >= lastCol.xDp) {
+                return columnYs[lastIdx] + (xDp - lastCol.xDp) * verticalScaleRatio * densityPx
+            }
+            for (i in 0 until lastIdx) {
+                val c0 = timeColumns[i]
+                val c1 = timeColumns[i + 1]
+                if (xDp in c0.xDp..c1.xDp) {
+                    val span = (c1.xDp - c0.xDp).coerceAtLeast(0.5f)
+                    val frac = ((xDp - c0.xDp) / span).coerceIn(0f, 1f)
+                    return columnYs[i] + frac * (columnYs[i + 1] - columnYs[i])
+                }
+            }
+            return columnYs.first()
+        }
+
+        val nowY = mapResolvedY(layout.nowXDp)
+        val minScrollY = (min(columnYs.firstOrNull() ?: startOffsetY, nowY) - viewportHeightPx * 0.28f)
+            .coerceAtLeast(viewportHeightPx * 0.25f)
+        val maxScrollY = max(
+            minScrollY + 40f,
+            max(flowResolution.contentBottomY, nowY) - viewportHeightPx * 0.22f + 92f * densityPx
         )
-        val camera = Camera3DProjection(
-            state = cameraState,
-            viewportWidthPx = viewportWidthPx,
-            viewportHeightPx = viewportHeightPx
-        )
 
-        fun evalSpine(z: Float): Vec3 = Spatial3DEngine.evalWorldSpine(
-            z = z,
-            columnZs = columnZs,
-            startZ = startZ,
-            halfWaveZ = halfWaveZ,
+        fun flyToScrollY(targetY: Float) {
+            val clamped = targetY.coerceIn(minScrollY, maxScrollY)
+            scrollFlingJob?.cancel()
+            scrollFlingJob = coroutineScope.launch {
+                scrollYAnim.animateTo(
+                    targetValue = clamped,
+                    animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
+                )
+            }
+        }
+
+        LaunchedEffect(layout.nodes.isNotEmpty(), nowY, minScrollY, maxScrollY) {
+            if (!hasAutoCenteredNow && layout.nodes.isNotEmpty()) {
+                hasAutoCenteredNow = true
+                scrollYAnim.snapTo(nowY.coerceIn(minScrollY, maxScrollY))
+            }
+        }
+        LaunchedEffect(scrollToNowSignal, nowY, minScrollY, maxScrollY) {
+            scrollToNowSignal.collect { flyToScrollY(nowY) }
+        }
+        LaunchedEffect(scrollToXSignal, columnYs, zoomScale) {
+            scrollToXSignal.collect { targetXDp -> flyToScrollY(mapResolvedY(targetXDp)) }
+        }
+
+        fun evalSpineX(y: Float): Float = Spatial3DEngine.evalSpineOffsetX(
+            y = y,
+            columnYs = columnYs,
+            startOffsetY = startOffsetY,
+            halfWaveY = halfWaveY,
+            amplitudeXPx = waveAmpXPx,
             fromStyle = previousStyle,
             toStyle = activeStyle,
             morphProgress = morphProgress
         )
 
-        // Precompute column 3D world positions & card anchors for current style morph
-        val cardAnchors = remember(timeColumns, columnZs, previousStyle, activeStyle, morphProgress) {
-            Spatial3DEngine.buildCardAnchors3D(
-                timeColumns = timeColumns,
-                columnZs = columnZs,
-                evalSpine = ::evalSpine
+        // Resolve 3D spans (Wavy Z-depth layers + Star Bridge 3D depth planes + Long-Span foreground outer rails)
+        val spatialSpans = remember(
+            layout.spanArcs, columnYs, previousStyle, activeStyle, morphProgress,
+            maxLeftArchPx, densityPx, nowMinuteBucket, focusedTaskId
+        ) {
+            val colYByIdx = timeColumns.indices.associate { i -> timeColumns[i].columnIndex to columnYs[i] }
+            val starts = HashMap<Long, GeoPoint>(layout.spanArcs.size)
+            val ends = HashMap<Long, GeoPoint>(layout.spanArcs.size)
+            for (arc in layout.spanArcs) {
+                val sn = nodesByTaskAndType[arc.taskId to TimelineNodeType.START]
+                val dn = nodesByTaskAndType[arc.taskId to TimelineNodeType.DEADLINE]
+                val sy = sn?.let { colYByIdx[it.columnIndex] } ?: mapResolvedY(arc.startXDp)
+                val ey = dn?.let { colYByIdx[it.columnIndex] } ?: mapResolvedY(arc.endXDp)
+                starts[arc.taskId] = GeoPoint(evalSpineX(sy), sy)
+                ends[arc.taskId] = GeoPoint(evalSpineX(ey), ey)
+            }
+            Spatial3DEngine.buildSpatial3DSpans(
+                spanArcs = layout.spanArcs,
+                startPoints = starts,
+                endPoints = ends,
+                maxArchWidthPx = maxLeftArchPx,
+                densityPx = densityPx,
+                nowMillis = nowMillis,
+                focusedTaskId = focusedTaskId
             )
         }
 
-        // Resolve strictly non-overlapping 3D floating screen cards for current camera view
-        val topCardBoundPx = (if (isCompactLandscape) 8f else 14f) * densityPx
-        val bottomCardBoundPx = viewportHeightPx - (if (isCompactLandscape) 48f else 66f) * densityPx
-        val resolvedCards = Spatial3DEngine.resolveScreenCardPositions3D(
-            anchors = cardAnchors,
-            camera = camera,
-            baseCardWidthPx = baseCardWidthPx,
-            baseCardHeightPx = baseCardHeightPx,
-            topBoundPx = topCardBoundPx,
-            bottomBoundPx = bottomCardBoundPx,
-            sidePadPx = 10f * densityPx,
-            minGapPx = 7f * densityPx,
-            focusedTaskId = focusedTaskId,
-            maxVisibleCards = if (isCompactLandscape) 10 else 13
+        // Smooth camera fly-to-focus when user long-presses a node or bridge
+        LaunchedEffect(focusedTaskId) {
+            val fid = focusedTaskId ?: return@LaunchedEffect
+            val span = spatialSpans.firstOrNull { it.arc.taskId == fid }
+            if (span != null) {
+                val target = if (span.isLongOuterRail) span.sy else (span.sy + span.ey) * 0.5f
+                flyToScrollY(target)
+            } else {
+                val node = layout.nodes.firstOrNull { it.taskWithDetails.task.id == fid }
+                if (node != null) flyToScrollY(mapResolvedY(node.xDp))
+            }
+        }
+
+        val cameraState = Camera3DState(
+            scrollYPx = scrollYAnim.value,
+            yawDeg = yawAnim.value,
+            pitchDeg = pitchAnim.value,
+            focalFactor = focalAnim.value,
+            zoomScale = zoomScale
+        )
+        val camera = Camera3DProjection(
+            state = cameraState,
+            viewportWidthPx = viewportWidthPx,
+            viewportHeightPx = viewportHeightPx,
+            spineAnchorScreenX = spineAnchorScreenX
         )
 
-        // Project 3D nodes & bridges once per frame for both Canvas drawing and accurate tap/long-press hit-testing!
-        val projectedColNodes = timeColumns.indices.map { idx ->
-            val z = columnZs[idx]
-            val sp = evalSpine(z)
-            Triple(timeColumns[idx], sp, camera.project(sp))
-        }
+        // Resolve right-column 3D cards (GUARANTEED 0 overlap!)
+        val resolvedCards = Spatial3DEngine.resolveRightColumnCards3D(
+            timeColumns = timeColumns,
+            columnYs = columnYs,
+            columnHeightsPx = columnHeightsPx,
+            cardLeftScreenX = cardLeftScreenX,
+            cardWidthPx = cardWidthPx,
+            camera = camera,
+            densityPx = densityPx,
+            evalSpineX = ::evalSpineX,
+            focusedTaskId = focusedTaskId
+        )
 
-        val projectedBridgesForHit = remember(
-            spatialBridges, cameraState, viewportWidthPx, viewportHeightPx, previousStyle, activeStyle, morphProgress
+        val visYMin = cameraState.scrollYPx - viewportHeightPx * 0.85f
+        val visYMax = cameraState.scrollYPx + viewportHeightPx * 0.85f
+
+        // Depth-sort visible 3D spans Far-to-Near (Painter's Order) + pre-project hit samples
+        val sortedSpans = remember(
+            spatialSpans, cameraState, viewportWidthPx, viewportHeightPx,
+            horizonArchFactor, previousStyle, activeStyle, morphProgress, focusedTaskId
         ) {
-            val zVisibleMin = cameraState.focusZ - 520f
-            val zVisibleMax = cameraState.focusZ + 2250f
-            spatialBridges.mapNotNull { spec ->
-                if (spec.zEnd < zVisibleMin || spec.zStart > zVisibleMax) return@mapNotNull null
-                val midZ = if (spec.isLongOuterRail) spec.zStart + 50f else (spec.zStart + spec.zEnd) * 0.5f
+            spatialSpans.mapNotNull { spec ->
+                if (spec.ey < visYMin - 80f || spec.sy > visYMax + 80f) return@mapNotNull null
                 val midWorld = if (spec.isLongOuterRail) {
-                    Spatial3DEngine.evalSpatial3DLongPortalPoint(spec, isStart = true, frac = 0.7f, tailLenZ = 110f, evalSpine = ::evalSpine)
+                    val tailY = min(48f * densityPx, (spec.ey - spec.sy) * 0.25f).coerceAtLeast(24f * densityPx)
+                    Spatial3DEngine.evalLongRailWingPoint(spec, true, 0.7f, tailY, ::evalSpineX)
                 } else {
-                    Spatial3DEngine.evalSpatial3DBridgePoint(spec, 0.5f, ::evalSpine)
+                    Spatial3DEngine.evalSpanWorldPoint(spec, 0.5f, horizonArchFactor, densityPx, ::evalSpineX)
                 }
-                val midCamZ = camera.toCameraSpace(midWorld).z
-                val pts = if (spec.isLongOuterRail) {
-                    val tailZ = min(115f, (spec.zEnd - spec.zStart) * 0.28f).coerceAtLeast(42f)
-                    val launchPts = (0..10).mapNotNull { k ->
-                        val p = camera.project(Spatial3DEngine.evalSpatial3DLongPortalPoint(spec, true, k / 10f, tailZ, ::evalSpine))
+                val midCamZ = camera.project(midWorld).cameraZ
+                val hitPts = if (spec.isLongOuterRail) {
+                    val tailY = min(48f * densityPx, (spec.ey - spec.sy) * 0.25f).coerceAtLeast(24f * densityPx)
+                    (0..8).mapNotNull { k ->
+                        val p = camera.project(Spatial3DEngine.evalLongRailWingPoint(spec, true, k / 8f, tailY, ::evalSpineX))
+                        if (p.visible) p else null
+                    } + (0..8).mapNotNull { k ->
+                        val p = camera.project(Spatial3DEngine.evalLongRailWingPoint(spec, false, k / 8f, tailY, ::evalSpineX))
                         if (p.visible) p else null
                     }
-                    val landPts = (0..10).mapNotNull { k ->
-                        val p = camera.project(Spatial3DEngine.evalSpatial3DLongPortalPoint(spec, false, k / 10f, tailZ, ::evalSpine))
-                        if (p.visible) p else null
-                    }
-                    launchPts + landPts
                 } else {
-                    (0..22).mapNotNull { k ->
-                        val p = camera.project(Spatial3DEngine.evalSpatial3DBridgePoint(spec, k / 22f, ::evalSpine))
+                    (0..20).mapNotNull { k ->
+                        val p = camera.project(Spatial3DEngine.evalSpanWorldPoint(spec, k / 20f, horizonArchFactor, densityPx, ::evalSpineX))
                         if (p.visible) p else null
                     }
                 }
-                ProjectedBridgeSample(spec, midCamZ, pts)
+                ProjectedSpan3D(spec, midCamZ, hitPts)
             }.sortedWith(
-                compareByDescending<ProjectedBridgeSample> {
-                    if (focusedTaskId == it.spec.arc.taskId) -999_999f else it.centerCamZ
-                }
+                compareBy<ProjectedSpan3D>(
+                    {
+                        val isQuiet = focusedTaskId != it.spec.arc.taskId &&
+                            (if (horizonArchFactor > 0.5f) it.spec.isDemotedInHorizon else it.spec.isWaveOverflow)
+                        when {
+                            focusedTaskId == it.spec.arc.taskId -> 3
+                            isQuiet -> 0
+                            it.spec.isLongOuterRail -> 2
+                            else -> 1
+                        }
+                    },
+                    { -it.centerCamZ } // Far-to-Near Painter's Order!
+                )
             )
         }
 
-        val latestProjectedCols by rememberUpdatedState(projectedColNodes)
-        val latestProjectedBridges by rememberUpdatedState(projectedBridgesForHit)
+        val projectedNodes = timeColumns.indices.map { idx ->
+            val wy = columnYs[idx]
+            val wx = evalSpineX(wy)
+            val isFoc = focusedTaskId != null && timeColumns[idx].nodes.any { it.taskWithDetails.task.id == focusedTaskId }
+            val wz = if (isFoc) -8f * densityPx else 0f
+            Triple(timeColumns[idx], Vec3(wx, wy, wz), camera.project(Vec3(wx, wy, wz)))
+        }
+
+        val latestProjectedNodes by rememberUpdatedState(projectedNodes)
+        val latestSortedSpans by rememberUpdatedState(sortedSpans)
         val latestFocusedId by rememberUpdatedState(focusedTaskId)
         val latestOnNodeClick by rememberUpdatedState(onNodeClick)
         val latestOnFocusToggle by rememberUpdatedState(onNodeFocusToggle)
         val latestOnOpenCluster by rememberUpdatedState(onOpenSimultaneousCluster)
-        val latestMinZ by rememberUpdatedState(minWorldZ)
-        val latestMaxZ by rememberUpdatedState(maxWorldZ)
+        val latestMinScrollY by rememberUpdatedState(minScrollY)
+        val latestMaxScrollY by rememberUpdatedState(maxScrollY)
         val latestZoom by rememberUpdatedState(zoomScale)
         val scratchPath = remember { Path() }
-        val isDarkCanvas = waveColors.canvasBackgroundTop.luminance() < 0.45f
 
-        // 1. 3D GALAXY RUNWAY VECTOR CANVAS + UNIFIED 3D TOUCH GESTURES
+        // 1. ARCHITECTURAL 3D GLASS RELIEF CANVAS + DIRECTION-LOCKED 120fps GESTURES
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                // Multi-touch 3D navigation: 1-finger vertical = inertial +Z flight, 1-finger horizontal = 3D yaw orbit,
-                // 2-finger pinch = zoom, 2-finger vertical = 3D pitch tilt!
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
-                        flingJob?.cancel()
-                        cameraFlyJob?.cancel()
+                        scrollFlingJob?.cancel()
+                        presetFlyJob?.cancel()
                         var lastTimeMs = System.nanoTime() / 1_000_000L
-                        var velZ = 0f
-                        var movedVertically = false
+                        var velY = 0f
+                        var lockAxis = 0 // 0 = undecided, 1 = vertical scroll, 2 = horizontal 3D yaw orbit
                         var wasMultiTouch = false
-                        var dragStarted = false
                         var accumX = 0f
                         var accumY = 0f
                         val touchSlop = viewConfiguration.touchSlop
@@ -574,72 +724,71 @@ fun Spatial3DTimelineView(
 
                             if (pressedCount >= 2) {
                                 wasMultiTouch = true
-                                dragStarted = true
+                                lockAxis = 0
                                 val zoomChange = event.calculateZoom()
                                 val pan = event.calculatePan()
                                 if (abs(zoomChange - 1f) > 0.002f) {
                                     zoomScale = (latestZoom * zoomChange).coerceIn(S3D_MIN_ZOOM, S3D_MAX_ZOOM)
                                 }
                                 if (abs(pan.y) > 0.4f) {
-                                    val nextPitch = (pitchAnim.value + pan.y * 0.14f).coerceIn(S3D_MIN_PITCH, S3D_MAX_PITCH)
+                                    val nextPitch = (pitchAnim.value + pan.y * 0.08f).coerceIn(-S3D_MAX_PITCH, S3D_MAX_PITCH)
                                     coroutineScope.launch { pitchAnim.snapTo(nextPitch) }
                                 }
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
                             } else if (!wasMultiTouch) {
                                 val pan = event.calculatePan()
-                                if (!dragStarted) {
+                                if (lockAxis == 0) {
                                     accumX += pan.x
                                     accumY += pan.y
-                                    if (hypot(accumX, accumY) > touchSlop) {
-                                        dragStarted = true
+                                    val dist = hypot(accumX, accumY)
+                                    if (dist > touchSlop) {
+                                        // Clean directional lock: vertical thumb swipe NEVER wobbles 3D yaw!
+                                        lockAxis = if (abs(accumY) >= abs(accumX) * 0.9f) 1 else 2
                                     }
                                 }
-                                if (dragStarted && (abs(pan.x) > 0.3f || abs(pan.y) > 0.3f)) {
-                                    val travelFactor = (1.35f / latestZoom.coerceAtLeast(0.6f))
-                                    // Swipe UP (-pan.y) advances forward into the future (+Z)!
-                                    val dz = -pan.y * travelFactor
-                                    if (abs(pan.y) >= abs(pan.x) * 0.45f) {
-                                        movedVertically = true
-                                        val nextZ = (focusZAnim.value + dz).coerceIn(latestMinZ, latestMaxZ)
-                                        coroutineScope.launch { focusZAnim.snapTo(nextZ) }
-                                        val instVel = (dz / dtSec).coerceIn(-3800f, 3800f)
-                                        velZ = velZ * 0.45f + instVel * 0.55f
+                                when (lockAxis) {
+                                    1 -> {
+                                        val dy = -pan.y
+                                        if (abs(dy) > 0.2f) {
+                                            val nextY = (scrollYAnim.value + dy).coerceIn(latestMinScrollY, latestMaxScrollY)
+                                            coroutineScope.launch { scrollYAnim.snapTo(nextY) }
+                                            val instVel = (dy / dtSec).coerceIn(-4800f, 4800f)
+                                            velY = velY * 0.42f + instVel * 0.58f
+                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                        }
                                     }
-                                    if (abs(pan.x) >= abs(pan.y) * 0.35f) {
-                                        val nextYaw = (yawAnim.value + pan.x * 0.14f).coerceIn(-S3D_MAX_YAW, S3D_MAX_YAW)
-                                        coroutineScope.launch { yawAnim.snapTo(nextYaw) }
+                                    2 -> {
+                                        if (abs(pan.x) > 0.2f) {
+                                            val nextYaw = (yawAnim.value + pan.x * 0.16f).coerceIn(-S3D_MAX_YAW, S3D_MAX_YAW)
+                                            coroutineScope.launch { yawAnim.snapTo(nextYaw) }
+                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                        }
                                     }
-                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
                                 }
                             }
                         } while (event.changes.any { it.pressed })
 
-                        // Inertial momentum glide along the 3D galaxy highway on finger release!
-                        if (movedVertically && !wasMultiTouch && abs(velZ) > 90f) {
-                            flingJob?.cancel()
-                            flingJob = coroutineScope.launch {
-                                focusZAnim.updateBounds(lowerBound = latestMinZ, upperBound = latestMaxZ)
-                                focusZAnim.animateDecay(
-                                    initialVelocity = velZ,
-                                    animationSpec = exponentialDecay(frictionMultiplier = 2.6f)
+                        if (lockAxis == 1 && !wasMultiTouch && abs(velY) > 85f) {
+                            scrollFlingJob?.cancel()
+                            scrollFlingJob = coroutineScope.launch {
+                                scrollYAnim.updateBounds(lowerBound = latestMinScrollY, upperBound = latestMaxScrollY)
+                                scrollYAnim.animateDecay(
+                                    initialVelocity = velY,
+                                    animationSpec = exponentialDecay(frictionMultiplier = 2.4f)
                                 )
-                                focusZAnim.updateBounds(lowerBound = null, upperBound = null)
+                                scrollYAnim.updateBounds(lowerBound = null, upperBound = null)
                             }
                         }
                     }
                 }
-                // Tap & Long-Press hit-testing on 3D nodes & 3D Star Bridges
                 .pointerInput(Unit) {
-                    fun findHitBridgeTaskId(pt: Offset, tolPx: Float): Long? {
+                    fun findHitSpanTaskId(pt: Offset, tolPx: Float): Long? {
                         var bestId: Long? = null
                         var bestDist = tolPx
-                        // Search foreground-first (reverse of painter's order)
-                        for (entry in latestProjectedBridges.asReversed()) {
-                            val list = entry.pts
-                            for (k in 0 until list.lastIndex) {
-                                val a = list[k]
-                                val b = list[k + 1]
-                                val d = pointToSegmentDist(pt.x, pt.y, a.screenX, a.screenY, b.screenX, b.screenY)
+                        for (entry in latestSortedSpans.asReversed()) {
+                            val pts = entry.hitPts
+                            for (k in 0 until pts.lastIndex) {
+                                val d = s3dPointToSegDist(pt.x, pt.y, pts[k].screenX, pts[k].screenY, pts[k + 1].screenX, pts[k + 1].screenY)
                                 if (d < bestDist) {
                                     bestDist = d
                                     bestId = entry.spec.arc.taskId
@@ -654,7 +803,7 @@ fun Spatial3DTimelineView(
                             val hitR = 30.dp.toPx()
                             var bestCol: TimeColumnLayout? = null
                             var bestDist = hitR
-                            for ((col, _, proj) in latestProjectedCols) {
+                            for ((col, _, proj) in latestProjectedNodes) {
                                 if (!proj.visible) continue
                                 val d = hypot(pressOffset.x - proj.screenX, pressOffset.y - proj.screenY)
                                 if (d < bestDist) {
@@ -668,17 +817,17 @@ fun Spatial3DTimelineView(
                                 latestOnFocusToggle(target.taskWithDetails.task.id)
                                 return@detectTapGestures
                             }
-                            val hitBridge = findHitBridgeTaskId(pressOffset, 18.dp.toPx())
-                            if (hitBridge != null) {
+                            val hitSpan = findHitSpanTaskId(pressOffset, 18.dp.toPx())
+                            if (hitSpan != null) {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                latestOnFocusToggle(hitBridge)
+                                latestOnFocusToggle(hitSpan)
                             }
                         },
                         onTap = { tapOffset ->
                             val hitR = 26.dp.toPx()
                             var bestCol: TimeColumnLayout? = null
                             var bestDist = hitR
-                            for ((col, _, proj) in latestProjectedCols) {
+                            for ((col, _, proj) in latestProjectedNodes) {
                                 if (!proj.visible) continue
                                 val d = hypot(tapOffset.x - proj.screenX, tapOffset.y - proj.screenY)
                                 if (d < bestDist) {
@@ -694,9 +843,9 @@ fun Spatial3DTimelineView(
                                 }
                                 return@detectTapGestures
                             }
-                            val hitBridge = findHitBridgeTaskId(tapOffset, 16.dp.toPx())
-                            if (hitBridge != null) {
-                                latestOnFocusToggle(hitBridge)
+                            val hitSpan = findHitSpanTaskId(tapOffset, 16.dp.toPx())
+                            if (hitSpan != null) {
+                                latestOnFocusToggle(hitSpan)
                             } else if (latestFocusedId != null) {
                                 latestOnFocusToggle(latestFocusedId!!)
                             }
@@ -707,523 +856,459 @@ fun Spatial3DTimelineView(
             val pulseProgress = pulseProgressState.value
             val flowPhase = flowPhaseState.value
 
-            // --- A. Atmospheric 3D Horizon Sky & Parallax Starfield ---
+            // --- A. Serene Deep Cosmic Backdrop + Subtle 3D Yaw-Parallax Orbs & Starlight ---
             drawRect(
                 brush = Brush.verticalGradient(
-                    colors = listOf(
-                        waveColors.canvasBackgroundTop,
-                        lerp(waveColors.canvasBackgroundTop, waveColors.waveBaseStart, if (isDarkCanvas) 0.08f else 0.05f),
-                        waveColors.canvasBackgroundBottom
-                    )
+                    colors = listOf(waveColors.canvasBackgroundTop, waveColors.canvasBackgroundBottom)
                 )
             )
-            val orbShiftX = -cameraState.yawDeg * 2.2f
-            val orbShiftY = (cameraState.pitchDeg - 27f) * 1.4f
+            val orbYawShift = -cameraState.yawDeg * 1.8f
+            val scrollParallaxY = -(cameraState.scrollYPx * 0.10f) % (size.height * 1.2f)
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(waveColors.waveBaseStart.copy(alpha = if (isDarkCanvas) 0.14f else 0.09f), Color.Transparent),
-                    center = Offset(size.width * 0.34f + orbShiftX, size.height * 0.26f + orbShiftY),
-                    radius = size.minDimension * 0.56f
+                    colors = listOf(waveColors.waveBaseStart.copy(alpha = if (isDarkCanvas) 0.11f else 0.07f), Color.Transparent),
+                    center = Offset(spineAnchorScreenX + orbYawShift, size.height * 0.28f + scrollParallaxY * 0.35f),
+                    radius = 185.dp.toPx()
                 ),
-                radius = size.minDimension * 0.56f,
-                center = Offset(size.width * 0.34f + orbShiftX, size.height * 0.26f + orbShiftY)
+                radius = 185.dp.toPx(),
+                center = Offset(spineAnchorScreenX + orbYawShift, size.height * 0.28f + scrollParallaxY * 0.35f)
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(waveColors.waveBaseEnd.copy(alpha = if (isDarkCanvas) 0.11f else 0.07f), Color.Transparent),
-                    center = Offset(size.width * 0.72f + orbShiftX * 0.7f, size.height * 0.38f + orbShiftY * 0.8f),
-                    radius = size.minDimension * 0.52f
+                    colors = listOf(waveColors.waveBaseEnd.copy(alpha = if (isDarkCanvas) 0.09f else 0.05f), Color.Transparent),
+                    center = Offset(size.width * 0.72f + orbYawShift * 0.6f, size.height * 0.72f - scrollParallaxY * 0.25f),
+                    radius = 200.dp.toPx()
                 ),
-                radius = size.minDimension * 0.52f,
-                center = Offset(size.width * 0.72f + orbShiftX * 0.7f, size.height * 0.38f + orbShiftY * 0.8f)
+                radius = 200.dp.toPx(),
+                center = Offset(size.width * 0.72f + orbYawShift * 0.6f, size.height * 0.72f - scrollParallaxY * 0.25f)
             )
 
-            // Cosmic starfield dust particles with smooth 3D yaw/pitch parallax
+            // Whisper-quiet parallax star dust
+            val dustColor = if (isDarkCanvas) Color.White else waveColors.waveBaseStart
             starField.forEach { star ->
-                val sx = ((star.nx * size.width + orbShiftX * star.depth * 0.55f) % size.width + size.width) % size.width
-                val sy = (star.ny * size.height + orbShiftY * star.depth * 0.35f).coerceIn(0f, size.height * 0.78f)
-                val twinkle = 0.72f + 0.28f * sin((flowPhase * 2f * PI + star.nx * 19f).toDouble()).toFloat()
-                val starColor = if (isDarkCanvas) Color.White else waveColors.waveBaseStart
+                val sx = ((star.nx * size.width + orbYawShift * star.depth * 0.45f) % size.width + size.width) % size.width
+                val sy = ((star.ny * size.height - cameraState.scrollYPx * 0.14f * star.depth) % size.height + size.height) % size.height
                 drawCircle(
-                    color = starColor.copy(alpha = star.alpha * twinkle * (if (isDarkCanvas) 0.85f else 0.38f)),
+                    color = dustColor.copy(alpha = star.alpha * (if (isDarkCanvas) 0.65f else 0.28f)),
                     radius = star.radiusDp.dp.toPx(),
                     center = Offset(sx, sy)
                 )
             }
 
-            // --- B. 3D Perspective Cosmic Runway Deck & Horizon Grid (Y = 0) ---
-            val gridZMin = max(minWorldZ - 260f, cameraState.focusZ - 420f)
-            val gridZMax = min(maxWorldZ + 900f, cameraState.focusZ + 2250f)
-            val gridStepZ = 120f
-
-            // Glowing semi-transparent runway roadbed strip
-            val bedSteps = 22
-            for (k in 0 until bedSteps) {
-                val z0 = gridZMin + (gridZMax - gridZMin) * (k.toFloat() / bedSteps)
-                val z1 = gridZMin + (gridZMax - gridZMin) * ((k + 1).toFloat() / bedSteps)
-                val l0 = camera.projectClippedSegment(
-                    Vec3(-Spatial3DEngine.RUNWAY_HALF_WIDTH, 0f, z0),
-                    Vec3(-Spatial3DEngine.RUNWAY_HALF_WIDTH, 0f, z1)
-                )
-                val r0 = camera.projectClippedSegment(
-                    Vec3(Spatial3DEngine.RUNWAY_HALF_WIDTH, 0f, z0),
-                    Vec3(Spatial3DEngine.RUNWAY_HALF_WIDTH, 0f, z1)
-                )
-                if (l0 != null && r0 != null) {
-                    val avgCamZ = (l0.first.cameraZ + l0.second.cameraZ) * 0.5f
-                    val fog = depthFogFactor(avgCamZ)
-                    if (fog > 0.02f) {
-                        scratchPath.reset()
-                        scratchPath.moveTo(l0.first.screenX, l0.first.screenY)
-                        scratchPath.lineTo(l0.second.screenX, l0.second.screenY)
-                        scratchPath.lineTo(r0.second.screenX, r0.second.screenY)
-                        scratchPath.lineTo(r0.first.screenX, r0.first.screenY)
-                        scratchPath.close()
-                        drawPath(
-                            path = scratchPath,
-                            color = waveColors.waveBaseStart.copy(alpha = (if (isDarkCanvas) 0.055f else 0.045f) * fog)
+            // --- A2. Architectural 3D Glass Depth Stage (VisionOS-style frosted backplane + per-node Z-ticks) ---
+            val backZ = Spatial3DEngine.DEEP_BACKPLANE_Z_DP * densityPx
+            val frontZ = Spatial3DEngine.FOREGROUND_PLANE_Z_DP * densityPx
+            val stageLeftX = -maxLeftArchPx * 1.04f
+            val stageRightX = 10f * densityPx
+            val stageTopY = max(topFloorPx - 70f * densityPx, visYMin)
+            val stageBotY = min(flowResolution.contentBottomY + 130f * densityPx, visYMax)
+            if (stageBotY > stageTopY + 16f) {
+                val tl = camera.project(Vec3(stageLeftX, stageTopY, backZ))
+                val tr = camera.project(Vec3(stageRightX, stageTopY, backZ))
+                val br = camera.project(Vec3(stageRightX, stageBotY, backZ))
+                val bl = camera.project(Vec3(stageLeftX, stageBotY, backZ))
+                if (tl.visible && tr.visible && br.visible && bl.visible) {
+                    scratchPath.reset()
+                    scratchPath.moveTo(tl.screenX, tl.screenY)
+                    scratchPath.lineTo(tr.screenX, tr.screenY)
+                    scratchPath.lineTo(br.screenX, br.screenY)
+                    scratchPath.lineTo(bl.screenX, bl.screenY)
+                    scratchPath.close()
+                    drawPath(
+                        path = scratchPath,
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                waveColors.waveBaseStart.copy(alpha = if (isDarkCanvas) 0.042f else 0.038f),
+                                waveColors.waveBaseEnd.copy(alpha = if (isDarkCanvas) 0.022f else 0.020f),
+                                Color.Transparent
+                            ),
+                            startX = min(tl.screenX, bl.screenX),
+                            endX = max(tr.screenX, br.screenX)
                         )
-                    }
-                }
-            }
-
-            // Longitudinal perspective rails
-            val railXs = floatArrayOf(-172f, -Spatial3DEngine.RUNWAY_HALF_WIDTH, 0f, Spatial3DEngine.RUNWAY_HALF_WIDTH, 172f)
-            for (rx in railXs) {
-                val isEdge = abs(abs(rx) - Spatial3DEngine.RUNWAY_HALF_WIDTH) < 1f
-                val isCenter = abs(rx) < 1f
-                val railSteps = 18
-                for (k in 0 until railSteps) {
-                    val z0 = gridZMin + (gridZMax - gridZMin) * (k.toFloat() / railSteps)
-                    val z1 = gridZMin + (gridZMax - gridZMin) * ((k + 1).toFloat() / railSteps)
-                    val seg = camera.projectClippedSegment(Vec3(rx, 0f, z0), Vec3(rx, 0f, z1)) ?: continue
-                    val fog = depthFogFactor((seg.first.cameraZ + seg.second.cameraZ) * 0.5f)
-                    if (fog <= 0.02f) continue
-                    val railColor = if (isEdge) waveColors.waveBaseStart else waveColors.subtleGuideLine
-                    val baseA = when {
-                        isEdge -> if (isDarkCanvas) 0.30f else 0.24f
-                        isCenter -> if (isDarkCanvas) 0.14f else 0.12f
-                        else -> if (isDarkCanvas) 0.12f else 0.10f
-                    }
-                    val strokeW = (if (isEdge) 1.25f else 0.85f) * seg.first.perspScale.coerceIn(0.45f, 1.35f)
-                    drawLine(
-                        color = railColor.copy(alpha = baseA * fog),
-                        start = Offset(seg.first.screenX, seg.first.screenY),
-                        end = Offset(seg.second.screenX, seg.second.screenY),
-                        strokeWidth = strokeW.dp.toPx(),
-                        cap = StrokeCap.Round
                     )
                 }
-            }
 
-            // Transverse depth ribs across the runway
-            var rz = kotlin.math.floor(gridZMin / gridStepZ) * gridStepZ
-            while (rz <= gridZMax) {
-                val seg = camera.projectClippedSegment(Vec3(-172f, 0f, rz), Vec3(172f, 0f, rz))
-                if (seg != null) {
-                    val fog = depthFogFactor((seg.first.cameraZ + seg.second.cameraZ) * 0.5f)
-                    if (fog > 0.03f) {
+                // 3 architectural depth-plane rail hairlines (deep +34dp, spine 0dp, foreground -46dp)
+                val depthGuideZs = floatArrayOf(frontZ, 0f, backZ)
+                depthGuideZs.forEachIndexed { idx, gz ->
+                    val seg = camera.projectClippedSegment(Vec3(0f, stageTopY, gz), Vec3(0f, stageBotY, gz))
+                    if (seg != null) {
+                        val alpha = when (idx) {
+                            1 -> 0.12f
+                            0 -> 0.08f
+                            else -> 0.07f
+                        }
                         drawLine(
-                            color = waveColors.subtleGuideLine.copy(alpha = (if (isDarkCanvas) 0.14f else 0.13f) * fog),
+                            color = waveColors.subtleGuideLine.copy(alpha = alpha),
                             start = Offset(seg.first.screenX, seg.first.screenY),
                             end = Offset(seg.second.screenX, seg.second.screenY),
-                            strokeWidth = (0.85f * seg.first.perspScale.coerceIn(0.45f, 1.2f)).dp.toPx()
+                            strokeWidth = 0.8.dp.toPx()
                         )
                     }
                 }
-                rz += gridStepZ
-            }
 
-            // 3D Day Gate Ribs + Floating Luminous Day Pill Badges
-            dayLayouts.forEach { (marker, layoutRes) ->
-                val dz = Spatial3DEngine.mapLayoutXToWorldZ(marker.xDp, layout.startOffsetDp)
-                if (dz < gridZMin || dz > gridZMax) return@forEach
-                val seg = camera.projectClippedSegment(Vec3(-156f, 0f, dz), Vec3(156f, 0f, dz)) ?: return@forEach
-                val fog = depthFogFactor((seg.first.cameraZ + seg.second.cameraZ) * 0.5f)
-                if (fog <= 0.08f) return@forEach
-                val gateColor = if (marker.isToday) waveColors.nowBeaconColor else waveColors.waveBaseEnd
-                drawLine(
-                    color = gateColor.copy(alpha = (if (marker.isToday) 0.48f else 0.24f) * fog),
-                    start = Offset(seg.first.screenX, seg.first.screenY),
-                    end = Offset(seg.second.screenX, seg.second.screenY),
-                    strokeWidth = (if (marker.isToday) 1.6f else 1.0f).dp.toPx() * seg.first.perspScale.coerceIn(0.5f, 1.2f)
-                )
-                // Draw clean compact Day Gate Pill on left edge of rib when comfortably visible
-                val pillProj = camera.project(Vec3(-Spatial3DEngine.RUNWAY_HALF_WIDTH - 24f, 6f, dz))
-                if (pillProj.visible && fog > 0.28f && pillProj.screenX in 24f..(size.width - 24f) && pillProj.screenY in 18f..(size.height - 40f)) {
-                    val pw = layoutRes.size.width + 12.dp.toPx()
-                    val ph = layoutRes.size.height + 5.dp.toPx()
-                    val tl = Offset(pillProj.screenX - pw * 0.5f, pillProj.screenY - ph * 0.5f)
-                    drawRoundRect(
-                        color = (if (marker.isToday) waveColors.nowBeaconColor.copy(alpha = 0.20f) else waveColors.cardSurface.copy(alpha = 0.82f))
-                            .copy(alpha = (if (marker.isToday) 0.24f else 0.82f) * fog),
-                        topLeft = tl,
-                        size = Size(pw, ph),
-                        cornerRadius = CornerRadius(ph * 0.5f, ph * 0.5f)
-                    )
-                    drawRoundRect(
-                        color = gateColor.copy(alpha = 0.52f * fog),
-                        topLeft = tl,
-                        size = Size(pw, ph),
-                        cornerRadius = CornerRadius(ph * 0.5f, ph * 0.5f),
-                        style = Stroke(width = 0.85.dp.toPx())
-                    )
-                    drawText(
-                        textLayoutResult = layoutRes,
-                        color = if (marker.isToday) waveColors.nowBeaconColor else waveColors.waveBaseStart,
-                        topLeft = Offset(tl.x + 6.dp.toPx(), tl.y + 2.5.dp.toPx()),
-                        alpha = fog
-                    )
-                }
-            }
-
-            // --- C. 3D Sculpted Central Timeline Spine + Ground Shadow ---
-            val spineSamples = 72
-            val spineStartZ = max(minWorldZ, cameraState.focusZ - 380f)
-            val spineEndZ = min(maxWorldZ, cameraState.focusZ + 2150f)
-            if (spineEndZ > spineStartZ + 2f) {
-                var prevSpine = evalSpine(spineStartZ)
-                var prevFloor = Vec3(prevSpine.x, 0f, prevSpine.z)
-                for (k in 1..spineSamples) {
-                    val f = k.toFloat() / spineSamples
-                    val z = spineStartZ + (spineEndZ - spineStartZ) * f
-                    val curSpine = evalSpine(z)
-                    val curFloor = Vec3(curSpine.x, 0f, curSpine.z)
-
-                    // Ground shadow reflection on runway deck
-                    camera.projectClippedSegment(prevFloor, curFloor)?.let { (a, b) ->
-                        val fog = depthFogFactor((a.cameraZ + b.cameraZ) * 0.5f)
-                        if (fog > 0.03f) {
-                            drawLine(
-                                color = waveColors.waveGlow.copy(alpha = 0.22f * fog),
-                                start = Offset(a.screenX, a.screenY),
-                                end = Offset(b.screenX, b.screenY),
-                                strokeWidth = (10f * ((a.perspScale + b.perspScale) * 0.5f).coerceIn(0.35f, 1.4f)).dp.toPx(),
-                                cap = StrokeCap.Round
-                            )
-                        }
-                    }
-
-                    // Elevated 3D luminous spine ribbon
-                    camera.projectClippedSegment(prevSpine, curSpine)?.let { (a, b) ->
-                        val fog = depthFogFactor((a.cameraZ + b.cameraZ) * 0.5f)
-                        if (fog > 0.03f) {
-                            val avgScale = ((a.perspScale + b.perspScale) * 0.5f).coerceIn(0.35f, 1.45f)
-                            val cBlend = lerp(waveColors.waveBaseStart, waveColors.waveBaseEnd, f)
-                            drawLine(
-                                color = waveColors.waveGlow.copy(alpha = 0.34f * fog),
-                                start = Offset(a.screenX, a.screenY),
-                                end = Offset(b.screenX, b.screenY),
-                                strokeWidth = (10.5f * avgScale).dp.toPx(),
-                                cap = StrokeCap.Round
-                            )
-                            drawLine(
-                                color = cBlend.copy(alpha = 0.72f * fog),
-                                start = Offset(a.screenX, a.screenY),
-                                end = Offset(b.screenX, b.screenY),
-                                strokeWidth = (2.8f * avgScale).dp.toPx(),
-                                cap = StrokeCap.Round
-                            )
-                        }
-                    }
-                    prevSpine = curSpine
-                    prevFloor = curFloor
-                }
-            }
-
-            // --- D. 3D NOW Radar Gate across the Runway ---
-            if (nowZ in gridZMin..gridZMax) {
-                val nowSpine = evalSpine(nowZ)
-                camera.projectClippedSegment(
-                    Vec3(-Spatial3DEngine.RUNWAY_HALF_WIDTH - 24f, 0.5f, nowZ),
-                    Vec3(Spatial3DEngine.RUNWAY_HALF_WIDTH + 24f, 0.5f, nowZ)
-                )?.let { (a, b) ->
-                    val fog = depthFogFactor((a.cameraZ + b.cameraZ) * 0.5f)
-                    if (fog > 0.05f) {
+                // Per-node perspective Z-axis optical ticks: instantly reveal genuine 3D depth orientation!
+                projectedNodes.forEach { (_, worldPt, centerProj) ->
+                    if (!centerProj.visible || centerProj.screenY < -30f || centerProj.screenY > size.height + 30f) return@forEach
+                    val tickSeg = camera.projectClippedSegment(Vec3(worldPt.x, worldPt.y, backZ), Vec3(worldPt.x, worldPt.y, frontZ))
+                    if (tickSeg != null) {
+                        val (pBack, pFront) = tickSeg
                         drawLine(
                             brush = Brush.linearGradient(
-                                colors = listOf(Color.Transparent, waveColors.nowBeaconColor.copy(alpha = 0.78f * fog), Color.Transparent),
-                                start = Offset(a.screenX, a.screenY),
-                                end = Offset(b.screenX, b.screenY)
+                                colors = listOf(
+                                    waveColors.subtleGuideLine.copy(alpha = 0.08f),
+                                    waveColors.waveBaseStart.copy(alpha = 0.24f),
+                                    waveColors.subtleGuideLine.copy(alpha = 0.14f)
+                                ),
+                                start = Offset(pBack.screenX, pBack.screenY),
+                                end = Offset(pFront.screenX, pFront.screenY)
                             ),
-                            start = Offset(a.screenX, a.screenY),
-                            end = Offset(b.screenX, b.screenY),
-                            strokeWidth = (2.2f * a.perspScale.coerceIn(0.5f, 1.3f)).dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), flowPhase * 28f)
-                        )
-                    }
-                }
-                val nowProj = camera.project(nowSpine)
-                if (nowProj.visible) {
-                    val fog = depthFogFactor(nowProj.cameraZ)
-                    val ns = nowProj.perspScale.coerceIn(0.45f, 1.35f)
-                    val c = Offset(nowProj.screenX, nowProj.screenY)
-                    val r1 = ((7f + 14f * pulseProgress) * ns).dp.toPx()
-                    val r2 = ((7f + 14f * ((pulseProgress + 0.5f) % 1f)) * ns).dp.toPx()
-                    drawCircle(
-                        color = waveColors.nowBeaconColor.copy(alpha = (1f - pulseProgress) * 0.44f * fog),
-                        radius = r1,
-                        center = c,
-                        style = Stroke(width = 1.5.dp.toPx())
-                    )
-                    drawCircle(
-                        color = waveColors.nowBeaconColor.copy(alpha = (1f - ((pulseProgress + 0.5f) % 1f)) * 0.26f * fog),
-                        radius = r2,
-                        center = c,
-                        style = Stroke(width = 1.2.dp.toPx())
-                    )
-                    drawCircle(color = waveColors.nowBeaconColor.copy(alpha = fog), radius = (5.4f * ns).dp.toPx(), center = c)
-                    drawCircle(color = Color.White.copy(alpha = fog), radius = (2.2f * ns).dp.toPx(), center = c)
-
-                    // Crisp floating "此刻 HH:mm" pill hovering cleanly above NOW beacon
-                    if (fog > 0.25f && c.y > 28.dp.toPx() && c.y < size.height - 32.dp.toPx()) {
-                        val bw = nowBadgeLayout.size.width + 18.dp.toPx()
-                        val bh = nowBadgeLayout.size.height + 6.dp.toPx()
-                        val tl = Offset(
-                            x = (c.x - bw * 0.5f).coerceIn(8.dp.toPx(), size.width - bw - 8.dp.toPx()),
-                            y = (c.y - bh - 12.dp.toPx() * ns).coerceAtLeast(6.dp.toPx())
-                        )
-                        drawRoundRect(
-                            color = waveColors.nowBeaconColor.copy(alpha = 0.94f * fog),
-                            topLeft = tl,
-                            size = Size(bw, bh),
-                            cornerRadius = CornerRadius(bh * 0.5f, bh * 0.5f)
-                        )
-                        drawCircle(
-                            color = Color.White.copy(alpha = fog),
-                            radius = 2.2.dp.toPx(),
-                            center = Offset(tl.x + 7.5.dp.toPx(), tl.y + bh * 0.5f)
-                        )
-                        drawText(
-                            textLayoutResult = nowBadgeLayout,
-                            color = Color.White,
-                            topLeft = Offset(tl.x + 12.5.dp.toPx(), tl.y + 3.dp.toPx()),
-                            alpha = fog
-                        )
-                    }
-                }
-            }
-
-            // --- E. 3D Painter's-Order Star Bridges + Floor Reflections + Long-Span Outer Orbital Rails ---
-            for (entry in projectedBridgesForHit) {
-                val spec = entry.spec
-                val arc = spec.arc
-                val isFocused = focusedTaskId == arc.taskId
-                if (spec.isLongOuterRail) {
-                    drawSpatial3DLongRail(
-                        spec = spec,
-                        camera = camera,
-                        nowZ = nowZ,
-                        isFocused = isFocused,
-                        flowPhase = flowPhase,
-                        pulseProgress = pulseProgress,
-                        waveColors = waveColors,
-                        evalSpine = ::evalSpine
-                    )
-                } else {
-                    drawSpatial3DStarBridge(
-                        spec = spec,
-                        camera = camera,
-                        nowZ = nowZ,
-                        isFocused = isFocused,
-                        flowPhase = flowPhase,
-                        pulseProgress = pulseProgress,
-                        waveColors = waveColors,
-                        evalSpine = ::evalSpine
-                    )
-                }
-            }
-
-            // --- F. 3D Sculpted Node Jewels & Simultaneous Star-Discs (Sorted Far-to-Near!) ---
-            projectedColNodes
-                .filter { it.third.visible && it.third.cameraZ < 2150f }
-                .sortedByDescending { it.third.cameraZ }
-                .forEach { (col, worldPos, proj) ->
-                    val fog = depthFogFactor(proj.cameraZ)
-                    if (fog <= 0.04f) return@forEach
-                    val ns = proj.perspScale.coerceIn(0.40f, 1.32f)
-
-                    // Ground light disc & energy stem anchoring elevated 3D node onto runway floor!
-                    val floorProj = camera.project(Vec3(worldPos.x, 0f, worldPos.z))
-                    if (floorProj.visible && abs(worldPos.y) > 2f) {
-                        val leadAccent = if (col.nodes.first().nodeType == TimelineNodeType.START) {
-                            waveColors.startNodeColor
-                        } else {
-                            waveColors.deadlineNodeColor
-                        }
-                        drawLine(
-                            color = leadAccent.copy(alpha = 0.28f * fog),
-                            start = Offset(floorProj.screenX, floorProj.screenY),
-                            end = Offset(proj.screenX, proj.screenY),
-                            strokeWidth = (1.2f * ns).dp.toPx(),
+                            start = Offset(pBack.screenX, pBack.screenY),
+                            end = Offset(pFront.screenX, pFront.screenY),
+                            strokeWidth = 0.75.dp.toPx(),
                             cap = StrokeCap.Round
                         )
                         drawCircle(
-                            color = leadAccent.copy(alpha = 0.20f * fog),
-                            radius = (6.5f * ns).dp.toPx(),
-                            center = Offset(floorProj.screenX, floorProj.screenY)
+                            color = waveColors.subtleGuideLine.copy(alpha = 0.22f),
+                            radius = 1.6.dp.toPx(),
+                            center = Offset(pBack.screenX, pBack.screenY)
                         )
-                    }
-
-                    val center = Offset(proj.screenX, proj.screenY)
-                    if (col.nodes.size == 1) {
-                        val node = col.nodes.first()
-                        drawSpatial3DNodeJewel(
-                            node = node,
-                            center = center,
-                            scale = ns,
-                            depthAlpha = fog,
-                            isFocused = focusedTaskId == node.taskWithDetails.task.id,
-                            pulseProgress = pulseProgress,
-                            waveColors = waveColors,
-                            scratchPath = scratchPath
-                        )
-                    } else {
-                        drawSpatial3DSimultaneousPod(
-                            column = col,
-                            center = center,
-                            scale = ns,
-                            depthAlpha = fog,
-                            focusedTaskId = focusedTaskId,
-                            pulseProgress = pulseProgress,
-                            waveColors = waveColors,
-                            countLayout = clusterCountLayouts[col.nodes.size],
-                            scratchPath = scratchPath
+                        drawCircle(
+                            color = waveColors.waveBaseStart.copy(alpha = 0.30f),
+                            radius = 1.7.dp.toPx(),
+                            center = Offset(pFront.screenX, pFront.screenY)
                         )
                     }
                 }
-
-            // --- G. Crisp Glowing 3D Laser Guide Tethers Connecting Floating Cards to Runway Nodes ---
-            resolvedCards.forEach { card ->
-                val node = card.node
-                val accent = if (node.nodeType == TimelineNodeType.START) {
-                    waveColors.startNodeColor
-                } else {
-                    waveColors.deadlineNodeColor
-                }
-                val isFocused = focusedTaskId == node.taskWithDetails.task.id
-                val alpha = card.alpha * when {
-                    isFocused -> 1f
-                    node.isDimmed -> 0.22f
-                    node.taskWithDetails.task.isCompleted -> 0.45f
-                    else -> 0.92f
-                }
-                val start = Offset(card.dockScreenX, card.dockScreenY)
-                val end = Offset(card.nodeScreenX, card.nodeScreenY)
-                val midX = start.x + (end.x - start.x) * 0.48f
-                scratchPath.reset()
-                scratchPath.moveTo(start.x, start.y)
-                scratchPath.cubicTo(midX, start.y, midX, end.y, end.x, end.y)
-
-                // Soft luminous halo + crisp core filament
-                drawPath(
-                    path = scratchPath,
-                    color = accent.copy(alpha = (if (isFocused) 0.28f else 0.16f) * alpha),
-                    style = Stroke(width = (if (isFocused) 5.2f else 3.8f).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-                drawPath(
-                    path = scratchPath,
-                    brush = Brush.linearGradient(
-                        colors = listOf(accent.copy(alpha = 0.90f * alpha), accent.copy(alpha = 0.62f * alpha), accent.copy(alpha = 0.95f * alpha)),
-                        start = start,
-                        end = end
-                    ),
-                    style = Stroke(width = (if (isFocused) 1.85f else 1.35f).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-                if (isDarkCanvas) {
-                    drawPath(
-                        path = scratchPath,
-                        color = Color.White.copy(alpha = (if (isFocused) 0.52f else 0.34f) * alpha),
-                        style = Stroke(width = 0.55.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                }
-                // Luminous anchor pins at card rim & node entry
-                drawCircle(color = accent.copy(alpha = 0.32f * alpha), radius = 3.8.dp.toPx(), center = start)
-                drawCircle(color = accent.copy(alpha = alpha), radius = 2.1.dp.toPx(), center = start)
-                drawCircle(color = accent.copy(alpha = 0.85f * alpha), radius = 1.8.dp.toPx(), center = end)
             }
-        }
 
-        // 2. FLOATING 3D PERSPECTIVE HOLOGRAPHIC PEBBLE-CAPSULE CARDS (Far-to-Near Painter's Order, ZERO Overlap!)
-        val columnByIndex = remember(timeColumns) { timeColumns.associateBy { it.columnIndex } }
-        resolvedCards.forEach { card ->
-            val model = cardUiModels[card.node.nodeKey] ?: return@forEach
-            key(model.nodeKey) {
-                val centerX = card.screenLeft + card.widthPx * 0.5f
-                val centerY = card.screenTop + card.heightPx * 0.5f
-                Spatial3DNodeCard(
-                    model = model,
-                    isCompact = isCompactLandscape,
-                    sideSign = card.sideSign,
-                    scale = card.scale,
-                    depthAlpha = card.alpha,
-                    rotationYDeg = card.rotationYDeg,
-                    onClick = { onNodeClick(model.taskId) },
-                    onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onNodeFocusToggle(model.taskId)
-                    },
-                    onOpenCluster = {
-                        columnByIndex[card.columnIndex]?.let(onOpenSimultaneousCluster)
-                    },
-                    onToggleComplete = {
-                        onToggleComplete(model.taskId, model.isCompleted)
-                    },
-                    modifier = Modifier
-                        .zIndex(if (model.isFocused) 10_000f else (5_000f - card.cameraZ))
-                        .offset {
-                            IntOffset(
-                                x = (centerX - baseCardWidthPx * 0.5f).roundToInt(),
-                                y = (centerY - baseCardHeightPx * 0.5f).roundToInt()
+            // --- B. Clean Floating Day Headers (aligned seamlessly above each new-day card!) ---
+            flowResolution.dayHeaderYs.forEach { (colIdx, headerWorldY) ->
+                if (headerWorldY < visYMin || headerWorldY > visYMax) return@forEach
+                val badgeEntry = dayBadgeLayouts[colIdx] ?: return@forEach
+                val (pair, layoutRes) = badgeEntry
+                val (_, isToday) = pair
+                val proj = camera.project(Vec3(0f, headerWorldY, 0f))
+                if (!proj.visible || proj.screenY < 4f || proj.screenY > size.height - 20f) return@forEach
+
+                val pillW = layoutRes.size.width + 16.dp.toPx()
+                val pillH = layoutRes.size.height + 5.dp.toPx()
+                val tl = Offset(cardLeftScreenX, proj.screenY - pillH * 0.5f)
+                val accent = if (isToday) waveColors.nowBeaconColor else waveColors.waveBaseStart
+                drawRoundRect(
+                    color = if (isToday) accent.copy(alpha = 0.16f) else waveColors.cardSurface.copy(alpha = 0.84f),
+                    topLeft = tl,
+                    size = Size(pillW, pillH),
+                    cornerRadius = CornerRadius(pillH * 0.5f, pillH * 0.5f)
+                )
+                drawRoundRect(
+                    color = accent.copy(alpha = if (isToday) 0.45f else 0.28f),
+                    topLeft = tl,
+                    size = Size(pillW, pillH),
+                    cornerRadius = CornerRadius(pillH * 0.5f, pillH * 0.5f),
+                    style = Stroke(width = 0.8.dp.toPx())
+                )
+                drawText(
+                    textLayoutResult = layoutRes,
+                    color = if (isToday) accent else waveColors.waveBaseStart.copy(alpha = 0.90f),
+                    topLeft = Offset(tl.x + 8.dp.toPx(), tl.y + 2.5.dp.toPx())
+                )
+            }
+
+            // --- C. Sculpted 3D Main Luminous Spine (Z = 0) ---
+            val spineStart = max(topFloorPx - 40f, visYMin)
+            val spineEnd = min(flowResolution.contentBottomY + 110f * densityPx, visYMax)
+            if (spineEnd > spineStart + 4f) {
+                val spineSteps = 72
+                var prevPt = Vec3(evalSpineX(spineStart), spineStart, 0f)
+                for (k in 1..spineSteps) {
+                    val f = k.toFloat() / spineSteps
+                    val y = spineStart + (spineEnd - spineStart) * f
+                    val curPt = Vec3(evalSpineX(y), y, 0f)
+                    camera.projectClippedSegment(prevPt, curPt)?.let { (a, b) ->
+                        val s = ((a.perspScale + b.perspScale) * 0.5f).coerceIn(0.65f, 1.35f)
+                        val cCol = lerp(waveColors.waveBaseStart, waveColors.waveBaseEnd, f)
+                        drawLine(
+                            color = waveColors.waveGlow.copy(alpha = 0.28f),
+                            start = Offset(a.screenX, a.screenY),
+                            end = Offset(b.screenX, b.screenY),
+                            strokeWidth = (10.5f * s).dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = cCol.copy(alpha = 0.64f),
+                            start = Offset(a.screenX, a.screenY),
+                            end = Offset(b.screenX, b.screenY),
+                            strokeWidth = (2.6f * s).dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                    prevPt = curPt
+                }
+            }
+
+            // --- D. Clean Horizontal 3D Laser Guide Beams (Card Left Rim <-> Exact 3D Node Jewel, ZERO Crossings!) ---
+            resolvedCards.forEach { card ->
+                val col = card.column
+                val lead = col.nodes.first()
+                val accent = when {
+                    col.nodes.size >= 2 -> waveColors.waveBaseStart
+                    lead.nodeType == TimelineNodeType.START -> waveColors.startNodeColor
+                    else -> waveColors.deadlineNodeColor
+                }
+                val allDim = col.nodes.all { it.isDimmed }
+                val allDone = col.nodes.all { it.taskWithDetails.task.isCompleted }
+                val alpha = card.alpha * when {
+                    card.isFocusedPop -> 1f
+                    allDim -> 0.16f
+                    allDone -> 0.34f
+                    else -> 0.88f
+                }
+                val nodeEdgeX = card.nodeScreenX + (if (col.nodes.size >= 2) 12.dp.toPx() else 9.dp.toPx())
+                if (card.tetherDockX > nodeEdgeX) {
+                    val start = Offset(nodeEdgeX, card.nodeScreenY)
+                    val end = Offset(card.tetherDockX, card.tetherDockY)
+                    if (abs(start.y - end.y) < 1.5f) {
+                        if (card.isFocusedPop) {
+                            drawLine(
+                                color = accent.copy(alpha = 0.26f * alpha),
+                                start = start,
+                                end = end,
+                                strokeWidth = 4.6.dp.toPx(),
+                                cap = StrokeCap.Round
                             )
                         }
-                        .width(baseCardWidthDp)
-                        .height(baseCardHeightDp)
-                )
+                        drawLine(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(accent.copy(alpha = 0.85f * alpha), accent.copy(alpha = 0.65f * alpha), accent.copy(alpha = 0.92f * alpha)),
+                                startX = start.x,
+                                endX = end.x
+                            ),
+                            start = start,
+                            end = end,
+                            strokeWidth = (if (card.isFocusedPop) 1.75f else 1.35f).dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    } else {
+                        val midX = (start.x + end.x) * 0.5f
+                        scratchPath.reset()
+                        scratchPath.moveTo(start.x, start.y)
+                        scratchPath.cubicTo(midX, start.y, midX, end.y, end.x, end.y)
+                        drawPath(
+                            path = scratchPath,
+                            color = accent.copy(alpha = 0.82f * alpha),
+                            style = Stroke(width = (if (card.isFocusedPop) 1.75f else 1.35f).dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+                    drawCircle(
+                        color = accent.copy(alpha = alpha),
+                        radius = (if (card.isFocusedPop) 2.3f else 1.9f).dp.toPx(),
+                        center = end
+                    )
+                }
+            }
+
+            // --- E. 3D Painter-Sorted Spans: Pure Z-Extruded Wave Ribbons (Wavy) OR Multi-Plane 3D Star Bridges (Horizon) ---
+            for (entry in sortedSpans) {
+                val spec = entry.spec
+                val isFocused = focusedTaskId == spec.arc.taskId
+                if (spec.isLongOuterRail) {
+                    drawRelief3DLongRail(
+                        spec = spec,
+                        camera = camera,
+                        nowY = nowY,
+                        isFocused = isFocused,
+                        flowPhase = flowPhase,
+                        pulseProgress = pulseProgress,
+                        densityPx = densityPx,
+                        waveColors = waveColors,
+                        evalSpineX = ::evalSpineX
+                    )
+                } else {
+                    drawRelief3DSpan(
+                        spec = spec,
+                        camera = camera,
+                        horizonArchFactor = horizonArchFactor,
+                        nowY = nowY,
+                        isFocused = isFocused,
+                        flowPhase = flowPhase,
+                        pulseProgress = pulseProgress,
+                        densityPx = densityPx,
+                        waveColors = waveColors,
+                        evalSpineX = ::evalSpineX,
+                        scratchPath = scratchPath
+                    )
+                }
+            }
+
+            // --- F. 3D NOW Radar Gate + Crisp Floating "此刻 HH:mm" Pill ---
+            if (nowY in visYMin..visYMax) {
+                val nowX = evalSpineX(nowY)
+                val nowProj = camera.project(Vec3(nowX, nowY, 0f))
+                if (nowProj.visible && nowProj.screenY in -20f..(size.height + 20f)) {
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                waveColors.nowBeaconColor.copy(alpha = 0.64f),
+                                waveColors.nowBeaconColor.copy(alpha = 0.24f),
+                                Color.Transparent
+                            )
+                        ),
+                        start = Offset(8.dp.toPx(), nowProj.screenY),
+                        end = Offset(size.width - 12.dp.toPx(), nowProj.screenY),
+                        strokeWidth = 1.4.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), flowPhase * 24f)
+                    )
+                    val c = Offset(nowProj.screenX, nowProj.screenY)
+                    val r1 = (6.dp + 13.dp * pulseProgress).toPx()
+                    val r2 = (6.dp + 13.dp * ((pulseProgress + 0.5f) % 1f)).toPx()
+                    drawCircle(
+                        color = waveColors.nowBeaconColor.copy(alpha = (1f - pulseProgress) * 0.40f),
+                        radius = r1,
+                        center = c,
+                        style = Stroke(width = 1.4.dp.toPx())
+                    )
+                    drawCircle(
+                        color = waveColors.nowBeaconColor.copy(alpha = (1f - ((pulseProgress + 0.5f) % 1f)) * 0.24f),
+                        radius = r2,
+                        center = c,
+                        style = Stroke(width = 1.1.dp.toPx())
+                    )
+                    drawCircle(color = waveColors.nowBeaconColor, radius = 5.2.dp.toPx(), center = c)
+                    drawCircle(color = Color.White, radius = 2.1.dp.toPx(), center = c)
+
+                    // Place crisp NOW pill cleanly on the left cosmic edge so it NEVER covers cards!
+                    val bw = nowBadgeLayout.size.width + 18.dp.toPx()
+                    val bh = nowBadgeLayout.size.height + 6.dp.toPx()
+                    val bx = 8.dp.toPx().coerceAtMost((c.x - bw - 12.dp.toPx()).coerceAtLeast(6.dp.toPx()))
+                    val by = (c.y - bh * 0.5f).coerceIn(6.dp.toPx(), size.height - bh - 46.dp.toPx())
+                    drawRoundRect(
+                        color = waveColors.nowBeaconColor.copy(alpha = 0.94f),
+                        topLeft = Offset(bx, by),
+                        size = Size(bw, bh),
+                        cornerRadius = CornerRadius(bh * 0.5f, bh * 0.5f)
+                    )
+                    drawCircle(color = Color.White, radius = 2.1.dp.toPx(), center = Offset(bx + 7.5.dp.toPx(), by + bh * 0.5f))
+                    drawText(
+                        textLayoutResult = nowBadgeLayout,
+                        color = Color.White,
+                        topLeft = Offset(bx + 12.5.dp.toPx(), by + 3.dp.toPx())
+                    )
+                }
+            }
+
+            // --- G. 3D Sculpted Node Jewels & Simultaneous Pods ---
+            projectedNodes.forEach { (col, _, proj) ->
+                if (!proj.visible || proj.screenY < -40f || proj.screenY > size.height + 40f) return@forEach
+                val c = Offset(proj.screenX, proj.screenY)
+                val ns = proj.perspScale.coerceIn(0.84f, 1.18f)
+                if (col.nodes.size == 1) {
+                    val node = col.nodes.first()
+                    drawRelief3DNodeJewel(
+                        node = node,
+                        center = c,
+                        scale = ns,
+                        isFocused = focusedTaskId == node.taskWithDetails.task.id,
+                        pulseProgress = pulseProgress,
+                        waveColors = waveColors,
+                        scratchPath = scratchPath
+                    )
+                } else {
+                    drawRelief3DSimultaneousCapsule(
+                        column = col,
+                        center = c,
+                        scale = ns,
+                        focusedTaskId = focusedTaskId,
+                        pulseProgress = pulseProgress,
+                        waveColors = waveColors,
+                        countLayout = clusterCountLayouts[col.nodes.size],
+                        scratchPath = scratchPath
+                    )
+                }
             }
         }
 
-        // 2B. CLICKABLE 3D LONG-SPAN OUTER ORBITAL JUMP PILLS (one-tap warp to start/deadline in 3D!)
-        spatialBridges.forEach { spec ->
+        // 2. WIDE ZERO-OVERLAP 3D FLOATING CARDS LAYER (Right ~54% Gallery!)
+        resolvedCards.forEach { card ->
+            val model = columnUiModels.getOrNull(card.columnIndex) ?: return@forEach
+            val heightDp = with(density) { card.heightPx.toDp() }
+            key(model.key) {
+                val cardMod = Modifier
+                    .zIndex(if (card.isFocusedPop) 10_000f else (5_000f - card.cameraZ))
+                    .offset { IntOffset(card.screenLeft.roundToInt(), card.screenTop.roundToInt()) }
+                    .width(cardWidthDp)
+                    .height(heightDp)
+                    .graphicsLayer {
+                        scaleX = card.scale
+                        scaleY = card.scale
+                        rotationY = card.rotationYDeg
+                        cameraDistance = 18f * densityPx
+                        alpha = card.alpha
+                    }
+
+                when (model) {
+                    is Spatial3DColumnUiModel.Single -> {
+                        Relief3DSingleCard(
+                            model = model,
+                            onClick = { onNodeClick(model.taskId) },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onNodeFocusToggle(model.taskId)
+                            },
+                            onToggleComplete = { onToggleComplete(model.taskId, model.isCompleted) },
+                            modifier = cardMod
+                        )
+                    }
+                    is Spatial3DColumnUiModel.Group -> {
+                        Relief3DGroupCard(
+                            model = model,
+                            onNodeClick = onNodeClick,
+                            onNodeFocusToggle = { id ->
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onNodeFocusToggle(id)
+                            },
+                            onToggleComplete = onToggleComplete,
+                            onOpenAll = { onOpenSimultaneousCluster(card.column) },
+                            modifier = cardMod
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2B. CLICKABLE 3D LONG-SPAN FOREGROUND ORBITAL JUMP PILLS
+        spatialSpans.forEach { spec ->
             if (!spec.isLongOuterRail) return@forEach
             val arc = spec.arc
             val task = arc.taskWithDetails.task
             val sMs = task.startTimeMillis ?: return@forEach
             val eMs = task.deadlineMillis ?: return@forEach
-            val spanZ = spec.zEnd - spec.zStart
-            if (spanZ <= 1f) return@forEach
-            val tailLenZ = min(125f, spanZ * 0.28f).coerceAtLeast(44f)
+            val spanY = spec.ey - spec.sy
+            if (spanY <= 20f) return@forEach
+            val tailLenY = min(46f * densityPx, spanY * 0.26f).coerceAtLeast(22f * densityPx)
             val catColor = Color(arc.categoryColorHex)
             val isTaskFocused = focusedTaskId == arc.taskId
 
-            val startTipWorld = Spatial3DEngine.evalSpatial3DLongPortalPoint(spec, true, 1f, tailLenZ, ::evalSpine)
-            val startTipProj = camera.project(startTipWorld)
-            val startFog = depthFogFactor(startTipProj.cameraZ)
-            if (startTipProj.visible && startFog > 0.35f &&
-                startTipProj.screenX in 44f..(viewportWidthPx - 44f) &&
-                startTipProj.screenY in (topCardBoundPx + 12f)..(bottomCardBoundPx - 12f)
-            ) {
+            val startTip = camera.project(Spatial3DEngine.evalLongRailWingPoint(spec, true, 1f, tailLenY, ::evalSpineX))
+            if (startTip.visible && startTip.screenY in 28f..(viewportHeightPx - 64f)) {
                 key("s3d_lp_s_${arc.taskId}") {
-                    val label = "跨${UrgencyCalculator.formatShortPortalDuration(sMs, eMs)} →"
+                    val px = (startTip.screenX - 30f * densityPx).coerceIn(6f, cardLeftScreenX - 66f * densityPx)
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .zIndex(if (isTaskFocused) 9_500f else (4_800f - startTipProj.cameraZ))
-                            .offset {
-                                IntOffset(
-                                    x = (startTipProj.screenX - 34.dp.toPx()).roundToInt(),
-                                    y = (startTipProj.screenY - 10.dp.toPx()).roundToInt()
-                                )
-                            }
-                            .graphicsLayer { alpha = startFog * (if (arc.isDimmed && !isTaskFocused) 0.32f else 0.94f) }
+                            .zIndex(if (isTaskFocused) 9_500f else 4_800f)
+                            .offset { IntOffset(px.roundToInt(), (startTip.screenY - 9f * densityPx).roundToInt()) }
+                            .graphicsLayer { alpha = if (arc.isDimmed && !isTaskFocused) 0.30f else 0.94f }
                             .clip(RoundedCornerShape(999.dp))
                             .background(waveColors.cardSurface.copy(alpha = 0.92f))
                             .clickable { onJumpToNode(arc.endXDp, arc.taskId) }
-                            .padding(horizontal = 7.dp, vertical = 2.5.dp)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+                            text = "跨${UrgencyCalculator.formatShortPortalDuration(sMs, eMs)} ↓",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, lineHeight = 10.sp),
                             fontWeight = FontWeight.Bold,
                             color = catColor,
                             maxLines = 1,
@@ -1232,34 +1317,24 @@ fun Spatial3DTimelineView(
                     }
                 }
             }
-
-            val endTipWorld = Spatial3DEngine.evalSpatial3DLongPortalPoint(spec, false, 1f, tailLenZ, ::evalSpine)
-            val endTipProj = camera.project(endTipWorld)
-            val endFog = depthFogFactor(endTipProj.cameraZ)
-            if (endTipProj.visible && endFog > 0.35f &&
-                endTipProj.screenX in 44f..(viewportWidthPx - 44f) &&
-                endTipProj.screenY in (topCardBoundPx + 12f)..(bottomCardBoundPx - 12f)
-            ) {
+            val endTip = camera.project(Spatial3DEngine.evalLongRailWingPoint(spec, false, 1f, tailLenY, ::evalSpineX))
+            if (endTip.visible && endTip.screenY in 28f..(viewportHeightPx - 64f)) {
                 key("s3d_lp_e_${arc.taskId}") {
+                    val px = (endTip.screenX - 24f * densityPx).coerceIn(6f, cardLeftScreenX - 54f * densityPx)
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .zIndex(if (isTaskFocused) 9_500f else (4_800f - endTipProj.cameraZ))
-                            .offset {
-                                IntOffset(
-                                    x = (endTipProj.screenX - 24.dp.toPx()).roundToInt(),
-                                    y = (endTipProj.screenY - 10.dp.toPx()).roundToInt()
-                                )
-                            }
-                            .graphicsLayer { alpha = endFog * (if (arc.isDimmed && !isTaskFocused) 0.32f else 0.94f) }
+                            .zIndex(if (isTaskFocused) 9_500f else 4_800f)
+                            .offset { IntOffset(px.roundToInt(), (endTip.screenY - 9f * densityPx).roundToInt()) }
+                            .graphicsLayer { alpha = if (arc.isDimmed && !isTaskFocused) 0.30f else 0.94f }
                             .clip(RoundedCornerShape(999.dp))
                             .background(waveColors.cardSurface.copy(alpha = 0.92f))
                             .clickable { onJumpToNode(arc.startXDp, arc.taskId) }
-                            .padding(horizontal = 7.dp, vertical = 2.5.dp)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = "← 起点",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+                            text = "↑ 起点",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, lineHeight = 10.sp),
                             fontWeight = FontWeight.Bold,
                             color = catColor,
                             maxLines = 1,
@@ -1270,7 +1345,7 @@ fun Spatial3DTimelineView(
             }
         }
 
-        // 3. FLOATING 3D CAMERA PRESETS HUD (Bottom-Left: 斜视 / 穿越 / 俯视 + Orbit Reset)
+        // 3. FLOATING 3D CAMERA PRESETS HUD (Bottom-Left: 立体 / 侧翼 / 平视 + Orbit Reset)
         val isAngleOffPreset = abs(yawAnim.value - activePreset.yawDeg) > 3f ||
             abs(pitchAnim.value - activePreset.pitchDeg) > 3f
         Row(
@@ -1283,7 +1358,7 @@ fun Spatial3DTimelineView(
         ) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = waveColors.cardSurface.copy(alpha = 0.90f),
+                color = waveColors.cardSurface.copy(alpha = 0.92f),
                 border = BorderStroke(0.9.dp, waveColors.cardBorder.copy(alpha = 0.85f)),
                 shadowElevation = 4.dp
             ) {
@@ -1346,7 +1421,7 @@ fun Spatial3DTimelineView(
         // 4. FLOATING 3D ZOOM HUD (Bottom-Right)
         Surface(
             shape = RoundedCornerShape(999.dp),
-            color = waveColors.cardSurface.copy(alpha = 0.90f),
+            color = waveColors.cardSurface.copy(alpha = 0.92f),
             border = BorderStroke(0.9.dp, waveColors.cardBorder.copy(alpha = 0.85f)),
             shadowElevation = 4.dp,
             modifier = Modifier
@@ -1363,21 +1438,18 @@ fun Spatial3DTimelineView(
                     modifier = Modifier
                         .size(26.dp)
                         .clip(CircleShape)
-                        .clickable { zoomScale = (zoomScale - 0.18f).coerceIn(S3D_MIN_ZOOM, S3D_MAX_ZOOM) }
+                        .clickable { zoomScale = (zoomScale - 0.16f).coerceIn(S3D_MIN_ZOOM, S3D_MAX_ZOOM) }
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Remove,
-                        contentDescription = "缩小视野",
+                        contentDescription = "缩小",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(14.dp)
                     )
                 }
                 Text(
                     text = "${(zoomScale * 100f).roundToInt()}%",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.sp
-                    ),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontSize = 10.sp),
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
@@ -1390,11 +1462,11 @@ fun Spatial3DTimelineView(
                     modifier = Modifier
                         .size(26.dp)
                         .clip(CircleShape)
-                        .clickable { zoomScale = (zoomScale + 0.18f).coerceIn(S3D_MIN_ZOOM, S3D_MAX_ZOOM) }
+                        .clickable { zoomScale = (zoomScale + 0.16f).coerceIn(S3D_MIN_ZOOM, S3D_MAX_ZOOM) }
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
-                        contentDescription = "放大视野",
+                        contentDescription = "放大",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(14.dp)
                     )
@@ -1404,13 +1476,7 @@ fun Spatial3DTimelineView(
     }
 }
 
-private fun depthFogFactor(cameraZ: Float): Float {
-    val near = ((cameraZ - 48f) / 95f).coerceIn(0f, 1f)
-    val far = (1f - (cameraZ - 1150f) / 1050f).coerceIn(0f, 1f)
-    return min(near, far)
-}
-
-private fun pointToSegmentDist(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+private fun s3dPointToSegDist(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
     val dx = bx - ax
     val dy = by - ay
     val lenSq = dx * dx + dy * dy
@@ -1419,30 +1485,36 @@ private fun pointToSegmentDist(px: Float, py: Float, ax: Float, ay: Float, bx: F
     return hypot(px - (ax + t * dx), py - (ay + t * dy))
 }
 
-private fun DrawScope.drawSpatial3DStarBridge(
-    spec: Spatial3DBridgeSpec,
+private fun DrawScope.drawRelief3DSpan(
+    spec: Spatial3DSpanSpec,
     camera: Camera3DProjection,
-    nowZ: Float,
+    horizonArchFactor: Float,
+    nowY: Float,
     isFocused: Boolean,
     flowPhase: Float,
     pulseProgress: Float,
+    densityPx: Float,
     waveColors: WaveLineExtraColors,
-    evalSpine: (Float) -> Vec3
+    evalSpineX: (Float) -> Float,
+    scratchPath: Path
 ) {
     val arc = spec.arc
-    val spanZ = spec.zEnd - spec.zStart
-    if (spanZ <= 1f) return
+    val spanY = spec.ey - spec.sy
+    if (spanY <= 2f) return
     val categoryColor = Color(arc.categoryColorHex)
-    val baseAlpha = when {
+    val rawAlpha = when {
         isFocused -> 1f
         arc.isDimmed -> 0.14f
-        arc.isCompleted -> 0.36f
-        spec.isDeckTrack -> 0.62f
-        else -> 0.98f
+        arc.isCompleted -> 0.38f
+        else -> 1f
     }
+
+    // Quiet overflow-folded lower-priority tracks (4th+ overlapping in wavy mode)
+    val isQuietOverflow = !isFocused && horizonArchFactor < 0.5f && spec.isWaveOverflow
+    val isCalmDemotedHorizon = !isFocused && horizonArchFactor >= 0.5f && spec.isDemotedInHorizon
+
     val blendStartCat = lerp(waveColors.startNodeColor, categoryColor, 0.50f)
     val blendCatEnd = lerp(categoryColor, waveColors.deadlineNodeColor, 0.48f)
-
     fun rainbowColorAt(t: Float): Color = when {
         t < 0.25f -> lerp(waveColors.startNodeColor, blendStartCat, t / 0.25f)
         t < 0.50f -> lerp(blendStartCat, categoryColor, (t - 0.25f) / 0.25f)
@@ -1450,305 +1522,347 @@ private fun DrawScope.drawSpatial3DStarBridge(
         else -> lerp(blendCatEnd, waveColors.deadlineNodeColor, (t - 0.75f) / 0.25f)
     }
 
+    // Depth cue attenuation: foreground Z-plane brightest & thickest; recessed Z-planes softly misty!
+    val depthAlphaFactor = when {
+        isFocused -> 1.0f
+        isQuietOverflow -> 0.22f
+        isCalmDemotedHorizon -> 0.52f
+        horizonArchFactor >= 0.5f -> when (spec.depthPlane) {
+            1 -> 1.0f   // Foreground plane (-24dp)
+            0 -> 0.92f  // Mid plane (0dp)
+            else -> 0.78f // Deep plane (+28dp)
+        }
+        else -> when (spec.waveDepthLayer) {
+            0 -> 1.0f
+            1 -> 0.88f
+            else -> 0.74f
+        }
+    }
+    val effectiveAlpha = rawAlpha * depthAlphaFactor
+
+    val segments = if (horizonArchFactor >= 0.5f && !spec.isDemotedInHorizon) 32 else 40
     val isActiveNow = arc.isInProgress && !arc.isDimmed && !arc.isCompleted
-    val progressT = if (isActiveNow) {
-        ((nowZ - spec.zStart) / spanZ).coerceIn(0f, 1f)
-    } else 1f
+    val progressT = if (isActiveNow) ((nowY - spec.sy) / spanY).coerceIn(0f, 1f) else 1f
 
-    val segments = if (spec.isDeckTrack) 24 else 36
-    var prevWorld = Spatial3DEngine.evalSpatial3DBridgePoint(spec, 0f, evalSpine)
-    var prevFloor = Vec3(prevWorld.x, 0f, prevWorld.z)
-
-    // Pass 1: Glossy 3D floor reflection directly beneath soaring Star Bridges (instant 3D depth cue!)
-    if (!spec.isDeckTrack) {
+    // Pass 1A (3D Sculpted Extruded Glass Ribbon Side-Wall): In wavy modes (`山峦峰`/`潮汐`/`丝带`/`脉冲`),
+    // give EVERY visible track physical 3D ribbon thickness (+16dp extruded translucent acrylic side-wall + rear rim)!
+    if (!isQuietOverflow && !isCalmDemotedHorizon && horizonArchFactor < 0.65f) {
+        val extrudeDepthZ = 16f * densityPx
+        val wallAlpha = (if (isFocused) 0.20f else 0.125f) * (1f - horizonArchFactor) * effectiveAlpha
+        val rimAlpha = (if (isFocused) 0.36f else 0.22f) * (1f - horizonArchFactor) * effectiveAlpha
+        var prevFront = Spatial3DEngine.evalSpanWorldPoint(spec, 0f, horizonArchFactor, densityPx, evalSpineX)
+        var prevRear = Vec3(prevFront.x, prevFront.y, prevFront.z + extrudeDepthZ)
         for (k in 1..segments) {
             val t = k.toFloat() / segments
-            val curWorld = Spatial3DEngine.evalSpatial3DBridgePoint(spec, t, evalSpine)
-            val curFloor = Vec3(curWorld.x, 0f, curWorld.z)
-            camera.projectClippedSegment(prevFloor, curFloor)?.let { (a, b) ->
-                val fog = depthFogFactor((a.cameraZ + b.cameraZ) * 0.5f)
-                if (fog > 0.04f) {
-                    val scale = ((a.perspScale + b.perspScale) * 0.5f).coerceIn(0.35f, 1.4f)
-                    val col = rainbowColorAt(t)
-                    drawLine(
-                        color = col.copy(alpha = (if (isFocused) 0.22f else 0.11f) * baseAlpha * fog),
-                        start = Offset(a.screenX, a.screenY),
-                        end = Offset(b.screenX, b.screenY),
-                        strokeWidth = (if (isFocused) 7.5f else 5.2f).dp.toPx() * scale,
-                        cap = StrokeCap.Round
-                    )
-                }
+            val curFront = Spatial3DEngine.evalSpanWorldPoint(spec, t, horizonArchFactor, densityPx, evalSpineX)
+            val curRear = Vec3(curFront.x, curFront.y, curFront.z + extrudeDepthZ)
+            val f0 = camera.project(prevFront)
+            val f1 = camera.project(curFront)
+            val r1 = camera.project(curRear)
+            val r0 = camera.project(prevRear)
+            if (f0.visible && f1.visible && r0.visible && r1.visible) {
+                val col = rainbowColorAt(t)
+                scratchPath.reset()
+                scratchPath.moveTo(f0.screenX, f0.screenY)
+                scratchPath.lineTo(f1.screenX, f1.screenY)
+                scratchPath.lineTo(r1.screenX, r1.screenY)
+                scratchPath.lineTo(r0.screenX, r0.screenY)
+                scratchPath.close()
+                drawPath(path = scratchPath, color = col.copy(alpha = wallAlpha))
+                drawLine(
+                    color = col.copy(alpha = rimAlpha),
+                    start = Offset(r0.screenX, r0.screenY),
+                    end = Offset(r1.screenX, r1.screenY),
+                    strokeWidth = 1.0.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
             }
-            prevFloor = curFloor
+            prevFront = curFront
+            prevRear = curRear
         }
     }
 
-    // Pass 2: Radiant 4-Layer 3D Luminous Aurora Tube with True Perspective Width Attenuation!
-    prevWorld = Spatial3DEngine.evalSpatial3DBridgePoint(spec, 0f, evalSpine)
-    for (k in 1..segments) {
-        val t0 = (k - 1).toFloat() / segments
-        val t1 = k.toFloat() / segments
-        val tMid = (t0 + t1) * 0.5f
-        val curWorld = Spatial3DEngine.evalSpatial3DBridgePoint(spec, t1, evalSpine)
-        camera.projectClippedSegment(prevWorld, curWorld)?.let { (a, b) ->
-            val fog = depthFogFactor((a.cameraZ + b.cameraZ) * 0.5f)
-            if (fog > 0.03f) {
-                val scale = ((a.perspScale + b.perspScale) * 0.5f).coerceIn(0.35f, 1.48f)
-                val segColor = rainbowColorAt(tMid)
-                val pStart = Offset(a.screenX, a.screenY)
-                val pEnd = Offset(b.screenX, b.screenY)
-
-                if (isActiveNow && tMid > progressT) {
-                    // Future unelapsed segment: crisp glowing translucent dash
-                    drawLine(
-                        color = segColor.copy(alpha = (if (isFocused) 0.44f else 0.28f) * baseAlpha * fog),
-                        start = pStart,
-                        end = pEnd,
-                        strokeWidth = ((if (isFocused) 4.4f else 3.2f) * scale).dp.toPx(),
-                        cap = StrokeCap.Round,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f * scale, 6f * scale), 0f)
-                    )
-                } else {
-                    val widthMult = when {
-                        isFocused -> 1.25f
-                        spec.isDeckTrack -> 0.72f
-                        else -> 1.0f
-                    }
-                    // Outer aurora halo
-                    drawLine(
-                        color = segColor.copy(alpha = (if (isFocused) 0.32f else 0.20f) * baseAlpha * fog),
-                        start = pStart,
-                        end = pEnd,
-                        strokeWidth = (15.5f * widthMult * scale).dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                    // Mid neon glow
-                    drawLine(
-                        color = segColor.copy(alpha = (if (isFocused) 0.46f else 0.30f) * baseAlpha * fog),
-                        start = pStart,
-                        end = pEnd,
-                        strokeWidth = (8.6f * widthMult * scale).dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                    // Rainbow prism core
-                    drawLine(
-                        color = segColor.copy(alpha = baseAlpha * fog),
-                        start = pStart,
-                        end = pEnd,
-                        strokeWidth = (4.6f * widthMult * scale).dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                    // Crisp specular silk highlight
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.42f * baseAlpha * fog),
-                        start = pStart,
-                        end = pEnd,
-                        strokeWidth = (1.15f * widthMult * scale).dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                }
-            }
+    // Pass 1B (3D Floating Bridge Soft Diffuse Drop-Reflection onto Glass Backplane):
+    // Pure atmospheric frosted-glass glow (NO competing sharp core line!) so foreground bridges float vividly!
+    if (!isQuietOverflow && !isCalmDemotedHorizon && horizonArchFactor >= 0.35f && spec.depthPlane != 2) {
+        val backZ = Spatial3DEngine.DEEP_BACKPLANE_Z_DP * densityPx
+        val shadowAlpha = (if (spec.depthPlane == 1 || isFocused) 0.085f else 0.055f) * horizonArchFactor * effectiveAlpha
+        val shadowPts = ArrayList<ProjectedPoint>(segments + 1)
+        for (k in 0..segments) {
+            val t = k.toFloat() / segments
+            val wp = Spatial3DEngine.evalSpanWorldPoint(spec, t, horizonArchFactor, densityPx, evalSpineX)
+            val sp = camera.project(Vec3(wp.x, wp.y, backZ))
+            if (sp.visible) shadowPts.add(sp)
         }
-        prevWorld = curWorld
-    }
-
-    // Pass 3: Live Flowing Spark Bead + NOW-Aligned 3D Comet Head on Active In-Progress Bridges
-    if (isActiveNow && !spec.isDeckTrack) {
-        if (progressT > 0.06f) {
-            val beadT = progressT * flowPhase
-            val beadProj = camera.project(Spatial3DEngine.evalSpatial3DBridgePoint(spec, beadT, evalSpine))
-            if (beadProj.visible) {
-                val fog = depthFogFactor(beadProj.cameraZ)
-                val bs = beadProj.perspScale.coerceIn(0.45f, 1.4f)
-                val bc = Offset(beadProj.screenX, beadProj.screenY)
-                drawCircle(color = categoryColor.copy(alpha = 0.50f * fog), radius = (4.8f * bs).dp.toPx(), center = bc)
-                drawCircle(color = Color.White.copy(alpha = 0.94f * fog), radius = (2.1f * bs).dp.toPx(), center = bc)
+        if (shadowPts.size >= 2) {
+            scratchPath.reset()
+            scratchPath.moveTo(shadowPts[0].screenX, shadowPts[0].screenY)
+            for (i in 1..shadowPts.lastIndex) {
+                scratchPath.lineTo(shadowPts[i].screenX, shadowPts[i].screenY)
             }
-        }
-        val cometProj = camera.project(Spatial3DEngine.evalSpatial3DBridgePoint(spec, progressT, evalSpine))
-        if (cometProj.visible) {
-            val fog = depthFogFactor(cometProj.cameraZ)
-            val cs = cometProj.perspScale.coerceIn(0.45f, 1.45f)
-            val cc = Offset(cometProj.screenX, cometProj.screenY)
-            drawCircle(
-                color = categoryColor.copy(alpha = (1f - pulseProgress) * 0.40f * fog),
-                radius = ((6.5f + 3.5f * pulseProgress) * cs).dp.toPx(),
-                center = cc
+            drawPath(
+                path = scratchPath,
+                color = categoryColor.copy(alpha = shadowAlpha),
+                style = Stroke(width = 11.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
-            drawCircle(color = categoryColor.copy(alpha = 0.48f * fog), radius = (5.4f * cs).dp.toPx(), center = cc)
-            drawCircle(color = lerp(categoryColor, waveColors.nowBeaconColor, 0.35f).copy(alpha = fog), radius = (3.6f * cs).dp.toPx(), center = cc)
-            drawCircle(color = Color.White.copy(alpha = fog), radius = (1.9f * cs).dp.toPx(), center = cc)
         }
+    }
+
+    // Pass 2: Smooth quadratic-Bezier luminous 3D curve (radiant aurora glow, ZERO dark trenches!)
+    val projectedPts = ArrayList<ProjectedPoint>(segments + 1)
+    for (k in 0..segments) {
+        val t = k.toFloat() / segments
+        val pt = camera.project(Spatial3DEngine.evalSpanWorldPoint(spec, t, horizonArchFactor, densityPx, evalSpineX))
+        if (pt.visible) projectedPts.add(pt)
+    }
+    if (projectedPts.size < 2) return
+
+    fun buildSmoothPath(fromIdx: Int, toIdx: Int): Path {
+        val p = Path()
+        val sIdx = fromIdx.coerceIn(0, projectedPts.lastIndex)
+        val eIdx = toIdx.coerceIn(sIdx, projectedPts.lastIndex)
+        var prevX = projectedPts[sIdx].screenX
+        var prevY = projectedPts[sIdx].screenY
+        p.moveTo(prevX, prevY)
+        for (i in (sIdx + 1)..eIdx) {
+            val x = projectedPts[i].screenX
+            val y = projectedPts[i].screenY
+            if (i == sIdx + 1) {
+                p.lineTo((prevX + x) * 0.5f, (prevY + y) * 0.5f)
+            } else {
+                p.quadraticTo(prevX, prevY, (prevX + x) * 0.5f, (prevY + y) * 0.5f)
+            }
+            prevX = x
+            prevY = y
+        }
+        p.lineTo(prevX, prevY)
+        return p
+    }
+
+    val startScreenY = projectedPts.first().screenY
+    val endScreenY = projectedPts.last().screenY
+    val safeStartY = min(startScreenY, endScreenY)
+    val safeEndY = max(startScreenY, endScreenY).coerceAtLeast(safeStartY + 1f)
+    val avgScale = projectedPts[projectedPts.size / 2].perspScale.coerceIn(0.75f, 1.25f)
+
+    if (isQuietOverflow) {
+        val fullPath = buildSmoothPath(0, projectedPts.lastIndex)
+        drawPath(
+            path = fullPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    waveColors.startNodeColor.copy(alpha = effectiveAlpha),
+                    categoryColor.copy(alpha = effectiveAlpha * 1.15f),
+                    waveColors.deadlineNodeColor.copy(alpha = effectiveAlpha)
+                ),
+                startY = safeStartY,
+                endY = safeEndY
+            ),
+            style = Stroke(width = (1.8f * avgScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        return
+    }
+
+    val widthScale = when {
+        isFocused -> 1.24f
+        isCalmDemotedHorizon -> 0.65f
+        horizonArchFactor < 0.5f && spec.waveDepthLayer > 0 -> 0.90f
+        else -> 1.0f
+    } * avgScale
+    val auraScale = when {
+        isFocused -> 1.28f
+        isCalmDemotedHorizon -> 0.45f
+        horizonArchFactor < 0.5f && spec.waveDepthLayer > 0 -> 0.72f
+        else -> 0.96f
+    } * avgScale
+
+    val outerAura = Brush.verticalGradient(
+        colors = listOf(
+            waveColors.startNodeColor.copy(alpha = (if (isFocused) 0.34f else 0.21f) * effectiveAlpha),
+            categoryColor.copy(alpha = (if (isFocused) 0.38f else 0.24f) * effectiveAlpha),
+            waveColors.deadlineNodeColor.copy(alpha = (if (isFocused) 0.34f else 0.21f) * effectiveAlpha)
+        ),
+        startY = safeStartY,
+        endY = safeEndY
+    )
+    val midGlow = Brush.verticalGradient(
+        colors = listOf(
+            waveColors.startNodeColor.copy(alpha = (if (isFocused) 0.44f else 0.29f) * effectiveAlpha),
+            categoryColor.copy(alpha = (if (isFocused) 0.48f else 0.32f) * effectiveAlpha),
+            waveColors.deadlineNodeColor.copy(alpha = (if (isFocused) 0.44f else 0.29f) * effectiveAlpha)
+        ),
+        startY = safeStartY,
+        endY = safeEndY
+    )
+    val coreRainbow = Brush.verticalGradient(
+        colors = listOf(
+            waveColors.startNodeColor.copy(alpha = effectiveAlpha),
+            blendStartCat.copy(alpha = effectiveAlpha),
+            categoryColor.copy(alpha = effectiveAlpha),
+            blendCatEnd.copy(alpha = effectiveAlpha),
+            waveColors.deadlineNodeColor.copy(alpha = effectiveAlpha)
+        ),
+        startY = safeStartY,
+        endY = safeEndY
+    )
+
+    fun drawRadiantTube(path: Path) {
+        drawPath(path = path, brush = outerAura, style = Stroke(width = (14f * auraScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(path = path, brush = midGlow, style = Stroke(width = (7.8f * auraScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(path = path, brush = coreRainbow, style = Stroke(width = (4.5f * widthScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(path = path, color = Color.White.copy(alpha = 0.40f * effectiveAlpha), style = Stroke(width = (1.1f * widthScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+
+    if (isActiveNow) {
+        val splitIdx = (progressT * projectedPts.lastIndex).roundToInt().coerceIn(0, projectedPts.lastIndex)
+        if (splitIdx < projectedPts.lastIndex) {
+            val remPath = buildSmoothPath(splitIdx, projectedPts.lastIndex)
+            drawPath(
+                path = remPath,
+                color = categoryColor.copy(alpha = (if (isCalmDemotedHorizon) 0.18f else 0.30f) * effectiveAlpha),
+                style = Stroke(
+                    width = (3.6f * widthScale).dp.toPx(),
+                    cap = StrokeCap.Round,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 7f), 0f)
+                )
+            )
+        }
+        if (splitIdx > 0) {
+            val elapsedPath = buildSmoothPath(0, splitIdx)
+            drawRadiantTube(elapsedPath)
+
+            if (!isCalmDemotedHorizon && progressT > 0.08f) {
+                val beadT = progressT * flowPhase
+                val beadProj = camera.project(Spatial3DEngine.evalSpanWorldPoint(spec, beadT, horizonArchFactor, densityPx, evalSpineX))
+                if (beadProj.visible) {
+                    val bc = Offset(beadProj.screenX, beadProj.screenY)
+                    drawCircle(color = categoryColor.copy(alpha = 0.48f * effectiveAlpha), radius = (4.5f * avgScale).dp.toPx(), center = bc)
+                    drawCircle(color = Color.White.copy(alpha = 0.94f * effectiveAlpha), radius = (1.9f * avgScale).dp.toPx(), center = bc)
+                }
+            }
+        }
+        val cometProj = camera.project(Spatial3DEngine.evalSpanWorldPoint(spec, progressT, horizonArchFactor, densityPx, evalSpineX))
+        if (cometProj.visible) {
+            val cc = Offset(cometProj.screenX, cometProj.screenY)
+            if (isCalmDemotedHorizon) {
+                drawCircle(color = categoryColor.copy(alpha = 0.70f * effectiveAlpha), radius = 2.4.dp.toPx(), center = cc)
+            } else {
+                drawCircle(color = categoryColor.copy(alpha = (1f - pulseProgress) * 0.38f), radius = ((6.5f + 3f * pulseProgress) * avgScale).dp.toPx(), center = cc)
+                drawCircle(color = categoryColor.copy(alpha = 0.46f), radius = (5.2f * avgScale).dp.toPx(), center = cc)
+                drawCircle(color = lerp(categoryColor, waveColors.nowBeaconColor, 0.35f), radius = (3.5f * avgScale).dp.toPx(), center = cc)
+                drawCircle(color = Color.White, radius = (1.8f * avgScale).dp.toPx(), center = cc)
+            }
+        }
+    } else {
+        drawRadiantTube(buildSmoothPath(0, projectedPts.lastIndex))
     }
 }
 
-private fun DrawScope.drawSpatial3DLongRail(
-    spec: Spatial3DBridgeSpec,
+private fun DrawScope.drawRelief3DLongRail(
+    spec: Spatial3DSpanSpec,
     camera: Camera3DProjection,
-    nowZ: Float,
+    nowY: Float,
     isFocused: Boolean,
     flowPhase: Float,
     pulseProgress: Float,
+    densityPx: Float,
     waveColors: WaveLineExtraColors,
-    evalSpine: (Float) -> Vec3
+    evalSpineX: (Float) -> Float
 ) {
     val arc = spec.arc
-    val spanZ = spec.zEnd - spec.zStart
-    if (spanZ <= 1f) return
+    val spanY = spec.ey - spec.sy
+    if (spanY <= 2f) return
     val categoryColor = Color(arc.categoryColorHex)
     val baseAlpha = when {
         isFocused -> 1f
         arc.isDimmed -> 0.14f
         arc.isCompleted -> 0.34f
-        else -> 0.94f
+        else -> 0.96f
     }
-    val tailLenZ = min(125f, spanZ * 0.28f).coerceAtLeast(44f)
-    val fadeLenZ = 36f
+    val tailLenY = min(46f * densityPx, spanY * 0.26f).coerceAtLeast(22f * densityPx)
+    val fadeLenY = 12f * densityPx
 
-    // Draw launch wing & landing wing onto the outer elevated 3D orbital rail (ZERO crossing with Star Bridges!)
     listOf(true, false).forEach { isStart ->
-        val wingSteps = 14
-        var prevPt = Spatial3DEngine.evalSpatial3DLongPortalPoint(spec, isStart, 0f, tailLenZ, evalSpine)
-        for (k in 1..wingSteps) {
-            val f = k.toFloat() / wingSteps
-            val curPt = Spatial3DEngine.evalSpatial3DLongPortalPoint(spec, isStart, f, tailLenZ, evalSpine)
-            camera.projectClippedSegment(prevPt, curPt)?.let { (a, b) ->
-                val fog = depthFogFactor((a.cameraZ + b.cameraZ) * 0.5f)
-                if (fog > 0.03f) {
-                    val s = ((a.perspScale + b.perspScale) * 0.5f).coerceIn(0.38f, 1.4f)
-                    val col = if (isStart) {
-                        lerp(waveColors.startNodeColor, categoryColor, f)
-                    } else {
-                        lerp(waveColors.deadlineNodeColor, categoryColor, f)
-                    }
-                    drawLine(
-                        color = col.copy(alpha = 0.24f * baseAlpha * fog),
-                        start = Offset(a.screenX, a.screenY),
-                        end = Offset(b.screenX, b.screenY),
-                        strokeWidth = (12.5f * s).dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                    drawLine(
-                        color = col.copy(alpha = baseAlpha * fog),
-                        start = Offset(a.screenX, a.screenY),
-                        end = Offset(b.screenX, b.screenY),
-                        strokeWidth = (4.2f * s).dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.36f * baseAlpha * fog),
-                        start = Offset(a.screenX, a.screenY),
-                        end = Offset(b.screenX, b.screenY),
-                        strokeWidth = (1.0f * s).dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                }
+        val steps = 12
+        var prev = Spatial3DEngine.evalLongRailWingPoint(spec, isStart, 0f, tailLenY, evalSpineX)
+        for (k in 1..steps) {
+            val f = k.toFloat() / steps
+            val cur = Spatial3DEngine.evalLongRailWingPoint(spec, isStart, f, tailLenY, evalSpineX)
+            camera.projectClippedSegment(prev, cur)?.let { (a, b) ->
+                val col = if (isStart) lerp(waveColors.startNodeColor, categoryColor, f) else lerp(waveColors.deadlineNodeColor, categoryColor, f)
+                drawLine(color = col.copy(alpha = 0.24f * baseAlpha), start = Offset(a.screenX, a.screenY), end = Offset(b.screenX, b.screenY), strokeWidth = 11.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(color = col.copy(alpha = baseAlpha), start = Offset(a.screenX, a.screenY), end = Offset(b.screenX, b.screenY), strokeWidth = 4.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(color = Color.White.copy(alpha = 0.36f * baseAlpha), start = Offset(a.screenX, a.screenY), end = Offset(b.screenX, b.screenY), strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
             }
-            prevPt = curPt
+            prev = cur
         }
-
-        // Animated dashed cosmic fade tail extending along the outer orbital rail
-        val tipZ = if (isStart) spec.zStart + tailLenZ + fadeLenZ else spec.zEnd - tailLenZ - fadeLenZ
-        val tipSpine = evalSpine(tipZ)
-        val tipWorld = Vec3(
-            x = tipSpine.x + spec.outerSideSign * spec.outerRailOffsetX,
-            y = tipSpine.y + spec.outerRailLiftY,
-            z = tipZ
-        )
-        camera.projectClippedSegment(prevPt, tipWorld)?.let { (a, b) ->
-            val fog = depthFogFactor((a.cameraZ + b.cameraZ) * 0.5f)
-            if (fog > 0.04f) {
-                val s = ((a.perspScale + b.perspScale) * 0.5f).coerceIn(0.4f, 1.3f)
-                drawLine(
-                    brush = Brush.linearGradient(
-                        colors = listOf(categoryColor.copy(alpha = 0.62f * baseAlpha * fog), Color.Transparent),
-                        start = Offset(a.screenX, a.screenY),
-                        end = Offset(b.screenX, b.screenY)
-                    ),
+        val tipY = if (isStart) spec.sy + tailLenY + fadeLenY else spec.ey - tailLenY - fadeLenY
+        val tipWorld = Vec3(evalSpineX(tipY) + spec.longRailOffsetXPx, tipY, spec.longRailZPx)
+        camera.projectClippedSegment(prev, tipWorld)?.let { (a, b) ->
+            drawLine(
+                brush = Brush.linearGradient(
+                    colors = listOf(categoryColor.copy(alpha = 0.56f * baseAlpha), Color.Transparent),
                     start = Offset(a.screenX, a.screenY),
-                    end = Offset(b.screenX, b.screenY),
-                    strokeWidth = (2.6f * s).dp.toPx(),
-                    cap = StrokeCap.Round,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f), -flowPhase * 22f)
-                )
-            }
+                    end = Offset(b.screenX, b.screenY)
+                ),
+                start = Offset(a.screenX, a.screenY),
+                end = Offset(b.screenX, b.screenY),
+                strokeWidth = 2.5.dp.toPx(),
+                cap = StrokeCap.Round,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), -flowPhase * 22f)
+            )
         }
     }
 
-    // Animated energy spark along active launch wing
     if (arc.isInProgress && !arc.isDimmed && !arc.isCompleted) {
-        val sparkProj = camera.project(
-            Spatial3DEngine.evalSpatial3DLongPortalPoint(spec, isStart = true, frac = flowPhase * 0.92f, tailLenZ = tailLenZ, evalSpine = evalSpine)
-        )
-        if (sparkProj.visible) {
-            val fog = depthFogFactor(sparkProj.cameraZ)
-            val ss = sparkProj.perspScale.coerceIn(0.45f, 1.35f)
-            val c = Offset(sparkProj.screenX, sparkProj.screenY)
-            drawCircle(color = categoryColor.copy(alpha = 0.52f * fog), radius = (4.2f * ss).dp.toPx(), center = c)
-            drawCircle(color = Color.White.copy(alpha = 0.95f * fog), radius = (1.9f * ss).dp.toPx(), center = c)
+        val sp = camera.project(Spatial3DEngine.evalLongRailWingPoint(spec, true, flowPhase * 0.92f, tailLenY, evalSpineX))
+        if (sp.visible) {
+            drawCircle(color = categoryColor.copy(alpha = 0.50f), radius = 4.dp.toPx(), center = Offset(sp.screenX, sp.screenY))
+            drawCircle(color = Color.White.copy(alpha = 0.95f), radius = 1.8.dp.toPx(), center = Offset(sp.screenX, sp.screenY))
         }
     }
 
-    // When FOCUSED: illuminate the sweeping high-altitude 3D cosmic rainbow across the entire horizon!
     if (isFocused) {
-        val sweepSteps = 44
-        var prev = Spatial3DEngine.evalSpatial3DFocusedLongArcPoint(spec, 0f, evalSpine)
-        val progT = ((nowZ - spec.zStart) / spanZ).coerceIn(0f, 1f)
+        val sweepSteps = 36
+        var prev = Spatial3DEngine.evalFocusedLongArcPoint(spec, 0f, evalSpineX)
+        val progT = ((nowY - spec.sy) / spanY).coerceIn(0f, 1f)
         for (k in 1..sweepSteps) {
             val t = k.toFloat() / sweepSteps
-            val cur = Spatial3DEngine.evalSpatial3DFocusedLongArcPoint(spec, t, evalSpine)
+            val cur = Spatial3DEngine.evalFocusedLongArcPoint(spec, t, evalSpineX)
             camera.projectClippedSegment(prev, cur)?.let { (a, b) ->
-                val fog = depthFogFactor((a.cameraZ + b.cameraZ) * 0.5f)
-                if (fog > 0.03f) {
-                    val s = ((a.perspScale + b.perspScale) * 0.5f).coerceIn(0.4f, 1.4f)
-                    val col = if (t < 0.5f) lerp(waveColors.startNodeColor, categoryColor, t * 2f)
-                    else lerp(categoryColor, waveColors.deadlineNodeColor, (t - 0.5f) * 2f)
-                    if (arc.isInProgress && t > progT) {
-                        drawLine(
-                            color = col.copy(alpha = 0.36f * fog),
-                            start = Offset(a.screenX, a.screenY),
-                            end = Offset(b.screenX, b.screenY),
-                            strokeWidth = (2.8f * s).dp.toPx(),
-                            cap = StrokeCap.Round,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 6f), -flowPhase * 28f)
-                        )
-                    } else {
-                        drawLine(
-                            color = col.copy(alpha = 0.28f * fog),
-                            start = Offset(a.screenX, a.screenY),
-                            end = Offset(b.screenX, b.screenY),
-                            strokeWidth = (10f * s).dp.toPx(),
-                            cap = StrokeCap.Round
-                        )
-                        drawLine(
-                            color = col.copy(alpha = 0.96f * fog),
-                            start = Offset(a.screenX, a.screenY),
-                            end = Offset(b.screenX, b.screenY),
-                            strokeWidth = (3.4f * s).dp.toPx(),
-                            cap = StrokeCap.Round
-                        )
-                    }
+                val col = if (t < 0.5f) lerp(waveColors.startNodeColor, categoryColor, t * 2f)
+                else lerp(categoryColor, waveColors.deadlineNodeColor, (t - 0.5f) * 2f)
+                if (arc.isInProgress && t > progT) {
+                    drawLine(
+                        color = col.copy(alpha = 0.34f),
+                        start = Offset(a.screenX, a.screenY),
+                        end = Offset(b.screenX, b.screenY),
+                        strokeWidth = 2.6.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 6f), -flowPhase * 28f)
+                    )
+                } else {
+                    drawLine(color = col.copy(alpha = 0.24f), start = Offset(a.screenX, a.screenY), end = Offset(b.screenX, b.screenY), strokeWidth = 9.dp.toPx(), cap = StrokeCap.Round)
+                    drawLine(color = col.copy(alpha = 0.96f), start = Offset(a.screenX, a.screenY), end = Offset(b.screenX, b.screenY), strokeWidth = 3.2.dp.toPx(), cap = StrokeCap.Round)
                 }
             }
             prev = cur
         }
         if (arc.isInProgress) {
-            val np = camera.project(Spatial3DEngine.evalSpatial3DFocusedLongArcPoint(spec, progT, evalSpine))
+            val np = camera.project(Spatial3DEngine.evalFocusedLongArcPoint(spec, progT, evalSpineX))
             if (np.visible) {
-                val ns = np.perspScale.coerceIn(0.45f, 1.4f)
                 val cc = Offset(np.screenX, np.screenY)
-                drawCircle(color = categoryColor.copy(alpha = (1f - pulseProgress) * 0.42f), radius = ((7f + 4f * pulseProgress) * ns).dp.toPx(), center = cc)
-                drawCircle(color = Color.White, radius = (2.2f * ns).dp.toPx(), center = cc)
+                drawCircle(color = categoryColor.copy(alpha = (1f - pulseProgress) * 0.42f), radius = (6.5.dp + 3.dp * pulseProgress).toPx(), center = cc)
+                drawCircle(color = Color.White, radius = 2.dp.toPx(), center = cc)
             }
         }
     }
 }
 
-private fun DrawScope.drawSpatial3DNodeJewel(
+private fun DrawScope.drawRelief3DNodeJewel(
     node: WaveNodeLayout,
     center: Offset,
     scale: Float,
-    depthAlpha: Float,
     isFocused: Boolean,
     pulseProgress: Float,
     waveColors: WaveLineExtraColors,
@@ -1756,10 +1870,10 @@ private fun DrawScope.drawSpatial3DNodeJewel(
 ) {
     val categoryColor = node.taskWithDetails.category?.colorHex?.let { Color(it) } ?: waveColors.waveBaseStart
     val isCompleted = node.taskWithDetails.task.isCompleted
-    val alpha = depthAlpha * when {
+    val alpha = when {
         isFocused -> 1f
-        node.isDimmed -> 0.20f
-        isCompleted -> 0.56f
+        node.isDimmed -> 0.18f
+        isCompleted -> 0.54f
         else -> 1f
     }
     val isUrgentPulse = !isCompleted && !node.isDimmed &&
@@ -1769,36 +1883,32 @@ private fun DrawScope.drawSpatial3DNodeJewel(
         TimelineNodeType.START -> {
             val core = if (isCompleted) waveColors.completedMutedColor else waveColors.startNodeColor
             drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(core.copy(alpha = 0.34f * alpha), Color.Transparent),
-                    center = center,
-                    radius = (18f * scale).dp.toPx()
-                ),
-                radius = (18f * scale).dp.toPx(),
+                brush = Brush.radialGradient(listOf(core.copy(alpha = 0.30f * alpha), Color.Transparent), center, (17f * scale).dp.toPx()),
+                radius = (17f * scale).dp.toPx(),
                 center = center
             )
             if (isUrgentPulse) {
                 drawCircle(
-                    color = core.copy(alpha = (1f - pulseProgress) * 0.50f * alpha),
+                    color = core.copy(alpha = (1f - pulseProgress) * 0.48f),
                     radius = ((9f + 12f * pulseProgress) * scale).dp.toPx(),
                     center = center,
-                    style = Stroke(width = (1.5f * scale).dp.toPx())
+                    style = Stroke(width = 1.5.dp.toPx())
                 )
             }
-            val outerR = ((if (isFocused) 11.5f else 9.2f) * scale).dp.toPx()
-            val innerR = ((if (isFocused) 8.4f else 6.8f) * scale).dp.toPx()
+            val outerR = ((if (isFocused) 11.4f else 9f) * scale).dp.toPx()
+            val innerR = ((if (isFocused) 8.4f else 6.6f) * scale).dp.toPx()
             drawCircle(color = waveColors.cardSurface.copy(alpha = alpha), radius = outerR, center = center)
-            drawCircle(color = categoryColor.copy(alpha = 0.92f * alpha), radius = outerR, center = center, style = Stroke(width = (1.8f * scale).dp.toPx()))
+            drawCircle(color = categoryColor.copy(alpha = 0.90f * alpha), radius = outerR, center = center, style = Stroke(width = 1.8.dp.toPx()))
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.44f * alpha), core.copy(alpha = alpha)),
-                    center = Offset(center.x - innerR * 0.28f, center.y - innerR * 0.28f),
-                    radius = innerR * 1.35f
+                    listOf(Color.White.copy(alpha = 0.42f * alpha), core.copy(alpha = alpha)),
+                    Offset(center.x - innerR * 0.28f, center.y - innerR * 0.28f),
+                    innerR * 1.35f
                 ),
                 radius = innerR,
                 center = center
             )
-            val tri = (2.8f * scale).dp.toPx()
+            val tri = (2.7f * scale).dp.toPx()
             scratchPath.reset()
             scratchPath.moveTo(center.x - tri * 0.55f, center.y - tri * 0.92f)
             scratchPath.lineTo(center.x + tri * 1.02f, center.y)
@@ -1806,7 +1916,6 @@ private fun DrawScope.drawSpatial3DNodeJewel(
             scratchPath.close()
             drawPath(path = scratchPath, color = Color.White.copy(alpha = alpha))
         }
-
         TimelineNodeType.DEADLINE -> {
             val core = when {
                 isCompleted -> waveColors.completedMutedColor
@@ -1814,47 +1923,38 @@ private fun DrawScope.drawSpatial3DNodeJewel(
                 else -> waveColors.deadlineNodeColor
             }
             drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(core.copy(alpha = 0.36f * alpha), Color.Transparent),
-                    center = center,
-                    radius = (20f * scale).dp.toPx()
-                ),
-                radius = (20f * scale).dp.toPx(),
+                brush = Brush.radialGradient(listOf(core.copy(alpha = 0.32f * alpha), Color.Transparent), center, (19f * scale).dp.toPx()),
+                radius = (19f * scale).dp.toPx(),
                 center = center
             )
             if (isUrgentPulse) {
                 drawPath(
-                    path = fill3DDiamondPath(scratchPath, center, ((10f + 13f * pulseProgress) * scale).dp.toPx()),
-                    color = core.copy(alpha = (1f - pulseProgress) * 0.52f * alpha),
-                    style = Stroke(width = (1.5f * scale).dp.toPx(), join = StrokeJoin.Round)
+                    path = fillReliefDiamond(scratchPath, center, ((10f + 13f * pulseProgress) * scale).dp.toPx()),
+                    color = core.copy(alpha = (1f - pulseProgress) * 0.50f),
+                    style = Stroke(width = 1.5.dp.toPx(), join = StrokeJoin.Round)
                 )
             }
-            val outerH = ((if (isFocused) 12.4f else 10.2f) * scale).dp.toPx()
+            val outerH = ((if (isFocused) 12.2f else 10.2f) * scale).dp.toPx()
             val innerH = ((if (isFocused) 8.8f else 7.4f) * scale).dp.toPx()
-            drawPath(path = fill3DDiamondPath(scratchPath, center, outerH), color = waveColors.cardSurface.copy(alpha = alpha))
+            drawPath(path = fillReliefDiamond(scratchPath, center, outerH), color = waveColors.cardSurface.copy(alpha = alpha))
+            drawPath(path = fillReliefDiamond(scratchPath, center, outerH), color = categoryColor.copy(alpha = 0.90f * alpha), style = Stroke(width = 1.8.dp.toPx(), join = StrokeJoin.Round))
             drawPath(
-                path = fill3DDiamondPath(scratchPath, center, outerH),
-                color = categoryColor.copy(alpha = 0.92f * alpha),
-                style = Stroke(width = (1.8f * scale).dp.toPx(), join = StrokeJoin.Round)
-            )
-            drawPath(
-                path = fill3DDiamondPath(scratchPath, center, innerH),
+                path = fillReliefDiamond(scratchPath, center, innerH),
                 brush = Brush.linearGradient(
-                    colors = listOf(core.copy(alpha = alpha), core.copy(alpha = 0.78f * alpha)),
-                    start = Offset(center.x, center.y - innerH),
-                    end = Offset(center.x, center.y + innerH)
+                    listOf(core.copy(alpha = alpha), core.copy(alpha = 0.78f * alpha)),
+                    Offset(center.x, center.y - innerH),
+                    Offset(center.x, center.y + innerH)
                 )
             )
-            drawPath(path = fill3DDiamondPath(scratchPath, center, (2.2f * scale).dp.toPx()), color = Color.White.copy(alpha = alpha))
+            drawPath(path = fillReliefDiamond(scratchPath, center, (2.2f * scale).dp.toPx()), color = Color.White.copy(alpha = alpha))
         }
     }
 }
 
-private fun DrawScope.drawSpatial3DSimultaneousPod(
+private fun DrawScope.drawRelief3DSimultaneousCapsule(
     column: TimeColumnLayout,
     center: Offset,
     scale: Float,
-    depthAlpha: Float,
     focusedTaskId: Long?,
     pulseProgress: Float,
     waveColors: WaveLineExtraColors,
@@ -1863,45 +1963,48 @@ private fun DrawScope.drawSpatial3DSimultaneousPod(
 ) {
     val allDimmed = column.nodes.all { it.isDimmed }
     val anyFocused = focusedTaskId != null && column.nodes.any { it.taskWithDetails.task.id == focusedTaskId }
-    val alpha = depthAlpha * (if (allDimmed && !anyFocused) 0.24f else 1f)
+    val alpha = if (allDimmed && !anyFocused) 0.22f else 1f
     val isThreePlus = column.nodes.size >= 3
-    val halfW = ((if (isThreePlus) 20f else 15.5f) * scale).dp.toPx()
-    val halfH = (10.5f * scale).dp.toPx()
-    val poleOffset = ((if (isThreePlus) 12f else 7.5f) * scale).dp.toPx()
+    val halfW = ((if (isThreePlus) 10.5f else 10f) * scale).dp.toPx()
+    val halfH = ((if (isThreePlus) 19.5f else 15f) * scale).dp.toPx()
+    val poleOffset = ((if (isThreePlus) 11.5f else 7f) * scale).dp.toPx()
 
-    // Horizontal 3D star-pod disc straddling left & right poles on the runway cross-section!
     drawRoundRect(
-        color = waveColors.waveBaseStart.copy(alpha = (if (anyFocused) 0.30f else 0.16f) * alpha),
+        color = waveColors.waveBaseStart.copy(alpha = (if (anyFocused) 0.28f else 0.14f) * alpha),
         topLeft = Offset(center.x - halfW - 3.dp.toPx(), center.y - halfH - 3.dp.toPx()),
         size = Size((halfW + 3.dp.toPx()) * 2f, (halfH + 3.dp.toPx()) * 2f),
-        cornerRadius = CornerRadius(halfH + 3.dp.toPx(), halfH + 3.dp.toPx())
+        cornerRadius = CornerRadius(halfW + 3.dp.toPx(), halfW + 3.dp.toPx())
     )
     drawRoundRect(
         color = waveColors.cardSurface.copy(alpha = 0.96f * alpha),
         topLeft = Offset(center.x - halfW, center.y - halfH),
         size = Size(halfW * 2f, halfH * 2f),
-        cornerRadius = CornerRadius(halfH, halfH)
+        cornerRadius = CornerRadius(halfW, halfW)
     )
     drawRoundRect(
         color = (if (anyFocused) waveColors.waveBaseStart else waveColors.cardBorder).copy(alpha = 0.92f * alpha),
         topLeft = Offset(center.x - halfW, center.y - halfH),
         size = Size(halfW * 2f, halfH * 2f),
-        cornerRadius = CornerRadius(halfH, halfH),
+        cornerRadius = CornerRadius(halfW, halfW),
         style = Stroke(width = (if (anyFocused) 1.5f else 1.1f).dp.toPx())
     )
-
     if (isThreePlus && countLayout != null) {
         drawText(
             textLayoutResult = countLayout,
             topLeft = Offset(center.x - countLayout.size.width * 0.5f, center.y - countLayout.size.height * 0.5f),
             alpha = alpha
         )
+    } else {
+        drawLine(
+            color = waveColors.subtleGuideLine.copy(alpha = 0.55f * alpha),
+            start = Offset(center.x, center.y - poleOffset),
+            end = Offset(center.x, center.y + poleOffset),
+            strokeWidth = 1.1.dp.toPx()
+        )
     }
 
-    val leftNode = column.nodes.first()
-    val rightNode = column.nodes[1]
-    listOf(leftNode to (center.x - poleOffset), rightNode to (center.x + poleOffset)).forEach { (n, px) ->
-        val c = Offset(px, center.y)
+    listOf(column.nodes.first() to (center.y - poleOffset), column.nodes[1] to (center.y + poleOffset)).forEach { (n, py) ->
+        val c = Offset(center.x, py)
         val isStart = n.nodeType == TimelineNodeType.START
         val core = when {
             n.taskWithDetails.task.isCompleted -> waveColors.completedMutedColor
@@ -1910,17 +2013,17 @@ private fun DrawScope.drawSpatial3DSimultaneousPod(
             else -> waveColors.deadlineNodeColor
         }
         if (isStart) {
-            drawCircle(color = core.copy(alpha = alpha), radius = (4.8f * scale).dp.toPx(), center = c)
-            drawCircle(color = Color.White.copy(alpha = alpha), radius = (1.7f * scale).dp.toPx(), center = c)
+            drawCircle(color = core.copy(alpha = alpha), radius = (4.6f * scale).dp.toPx(), center = c)
+            drawCircle(color = Color.White.copy(alpha = alpha), radius = (1.6f * scale).dp.toPx(), center = c)
         } else {
-            drawPath(path = fill3DDiamondPath(scratchPath, c, (5.2f * scale).dp.toPx()), color = core.copy(alpha = alpha))
-            drawPath(path = fill3DDiamondPath(scratchPath, c, (1.7f * scale).dp.toPx()), color = Color.White.copy(alpha = alpha))
+            drawPath(path = fillReliefDiamond(scratchPath, c, (5f * scale).dp.toPx()), color = core.copy(alpha = alpha))
+            drawPath(path = fillReliefDiamond(scratchPath, c, (1.6f * scale).dp.toPx()), color = Color.White.copy(alpha = alpha))
         }
         if (!n.taskWithDetails.task.isCompleted && !n.isDimmed &&
             (n.urgency == TaskUrgency.OVERDUE || n.urgency == TaskUrgency.CRITICAL)
         ) {
             drawCircle(
-                color = core.copy(alpha = (1f - pulseProgress) * 0.44f * alpha),
+                color = core.copy(alpha = (1f - pulseProgress) * 0.42f),
                 radius = ((6f + 7f * pulseProgress) * scale).dp.toPx(),
                 center = c,
                 style = Stroke(width = 1.2.dp.toPx())
@@ -1929,7 +2032,7 @@ private fun DrawScope.drawSpatial3DSimultaneousPod(
     }
 }
 
-private fun fill3DDiamondPath(target: Path, center: Offset, halfDiagonal: Float): Path {
+private fun fillReliefDiamond(target: Path, center: Offset, halfDiagonal: Float): Path {
     target.reset()
     target.moveTo(center.x, center.y - halfDiagonal)
     target.lineTo(center.x + halfDiagonal, center.y)
@@ -1939,22 +2042,12 @@ private fun fill3DDiamondPath(target: Path, center: Offset, halfDiagonal: Float)
     return target
 }
 
-/**
- * Floating 3D Perspective Holographic Pebble-Capsule Time Card with Concentric Circular Ring Medallion.
- * Inherits the calm matte-silk capsule aesthetic while floating in true 3D perspective depth with subtle cockpit tilt!
- */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Spatial3DNodeCard(
-    model: Spatial3DCardUiModel,
-    isCompact: Boolean,
-    sideSign: Float,
-    scale: Float,
-    depthAlpha: Float,
-    rotationYDeg: Float,
+private fun Relief3DSingleCard(
+    model: Spatial3DColumnUiModel.Single,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onOpenCluster: () -> Unit,
     onToggleComplete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1962,7 +2055,6 @@ private fun Spatial3DNodeCard(
     val categoryColor = Color(model.categoryColorArgb)
     val typeAccent = if (model.isStart) waveColors.startNodeColor else waveColors.deadlineNodeColor
     val isFocused = model.isFocused
-
     val urgencyColor = when (model.urgency) {
         TaskUrgency.COMPLETED -> waveColors.completedMutedColor
         TaskUrgency.OVERDUE -> waveColors.overdueColor
@@ -1975,77 +2067,54 @@ private fun Spatial3DNodeCard(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.965f else 1f,
+        animationSpec = tween(140, easing = FastOutSlowInEasing),
+        label = "r3d_press"
+    )
+    val cardAlpha by animateFloatAsState(
         targetValue = when {
-            isPressed -> 0.95f
-            isFocused -> 1.04f
+            isFocused -> 1f
+            model.isDimmed -> 0.24f
+            model.isCompleted -> 0.64f
             else -> 1f
         },
-        animationSpec = tween(140, easing = FastOutSlowInEasing),
-        label = "s3d_card_press"
+        animationSpec = tween(180),
+        label = "r3d_alpha"
     )
-    val stateAlpha = when {
-        isFocused -> 1f
-        model.isDimmed -> 0.26f
-        model.isCompleted -> 0.64f
-        else -> 1f
-    }
 
     val surfaceFill = lerp(
         waveColors.cardSurface,
         if (model.urgency == TaskUrgency.OVERDUE && !model.isCompleted) waveColors.overdueColor else categoryColor,
-        if (isFocused) 0.11f else 0.045f
-    ).copy(alpha = 0.94f)
-
+        if (isFocused) 0.10f else 0.04f
+    ).copy(alpha = 0.95f)
     val borderColor = when {
-        isFocused -> categoryColor.copy(alpha = 0.92f)
-        model.urgency == TaskUrgency.OVERDUE && !model.isCompleted -> waveColors.overdueColor.copy(alpha = 0.62f)
-        else -> waveColors.cardBorder.copy(alpha = 0.86f)
+        isFocused -> categoryColor.copy(alpha = 0.90f)
+        model.urgency == TaskUrgency.OVERDUE && !model.isCompleted -> waveColors.overdueColor.copy(alpha = 0.58f)
+        else -> waveColors.cardBorder.copy(alpha = 0.84f)
     }
-    val topSheenColor = Color.White.copy(alpha = if (isFocused) 0.16f else 0.08f)
+    val topSheenColor = Color.White.copy(alpha = if (isFocused) 0.14f else 0.07f)
 
     Box(
         modifier = modifier
             .graphicsLayer {
-                val finalScale = scale * pressScale
-                scaleX = finalScale
-                scaleY = finalScale
-                rotationY = rotationYDeg
-                cameraDistance = 16f * density
-                alpha = (depthAlpha * stateAlpha).coerceIn(0f, 1f)
+                scaleX = pressScale
+                scaleY = pressScale
+                alpha = cardAlpha
             }
             .drawWithCache {
-                val radius = (size.height * 0.40f).coerceIn(18.dp.toPx(), 25.dp.toPx())
+                val radius = (size.height * 0.42f).coerceIn(18.dp.toPx(), 26.dp.toPx())
                 val corner = CornerRadius(radius, radius)
-                val borderStroke = Stroke(width = if (isFocused) 1.45.dp.toPx() else 0.95.dp.toPx())
+                val borderStroke = Stroke(width = if (isFocused) 1.4.dp.toPx() else 0.9.dp.toPx())
                 val innerInset = 0.75.dp.toPx()
                 val innerCorner = CornerRadius((radius - innerInset).coerceAtLeast(1f), (radius - innerInset).coerceAtLeast(1f))
-                val innerSheen = Brush.verticalGradient(listOf(topSheenColor, Color.Transparent), 0f, size.height * 0.46f)
-                val peekShift = (-4.dp).toPx()
-                val peekInset = 12.dp.toPx()
-                val peekStroke = Stroke(width = 0.8.dp.toPx())
-                val dockX = if (sideSign < 0f) size.width else 0f
-                val dockY = size.height * 0.58f
+                val innerSheen = Brush.verticalGradient(listOf(topSheenColor, Color.Transparent), 0f, size.height * 0.45f)
+                val dockY = size.height * 0.5f
                 val anchorR = 2.1.dp.toPx()
 
                 onDrawBehind {
-                    if (model.extraStackedCount > 0) {
-                        drawRoundRect(
-                            color = waveColors.cardSurface.copy(alpha = 0.72f),
-                            topLeft = Offset(peekInset, peekShift),
-                            size = Size(size.width - peekInset * 2f, size.height),
-                            cornerRadius = corner
-                        )
-                        drawRoundRect(
-                            color = borderColor.copy(alpha = 0.42f),
-                            topLeft = Offset(peekInset, peekShift),
-                            size = Size(size.width - peekInset * 2f, size.height),
-                            cornerRadius = corner,
-                            style = peekStroke
-                        )
-                    }
                     if (isFocused) {
                         drawRoundRect(
-                            color = categoryColor.copy(alpha = 0.22f),
+                            color = categoryColor.copy(alpha = 0.20f),
                             topLeft = Offset(-3.dp.toPx(), -3.dp.toPx()),
                             size = Size(size.width + 6.dp.toPx(), size.height + 6.dp.toPx()),
                             cornerRadius = CornerRadius(radius + 3.dp.toPx(), radius + 3.dp.toPx())
@@ -2059,7 +2128,7 @@ private fun Spatial3DNodeCard(
                         cornerRadius = innerCorner
                     )
                     drawRoundRect(color = borderColor, cornerRadius = corner, style = borderStroke)
-                    drawCircle(color = typeAccent.copy(alpha = 0.88f), radius = anchorR, center = Offset(dockX, dockY))
+                    drawCircle(color = typeAccent.copy(alpha = 0.84f), radius = anchorR, center = Offset(0f, dockY))
                 }
             }
             .combinedClickable(
@@ -2068,17 +2137,12 @@ private fun Spatial3DNodeCard(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(
-                start = if (isCompact) 10.dp else 11.dp,
-                end = if (isCompact) 7.dp else 8.dp,
-                top = if (isCompact) 5.dp else 6.5.dp,
-                bottom = if (isCompact) 5.dp else 6.5.dp
-            )
+            .padding(start = 14.dp, end = 10.dp, top = 7.dp, bottom = 7.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -2088,68 +2152,41 @@ private fun Spatial3DNodeCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Canvas(modifier = Modifier.size(5.dp)) {
+                    Canvas(modifier = Modifier.size(5.5.dp)) {
                         if (model.isStart) drawCircle(color = typeAccent)
-                        else drawPath(path = fill3DDiamondPath(Path(), center, size.minDimension / 2f), color = typeAccent)
+                        else drawPath(path = fillReliefDiamond(Path(), center, size.minDimension / 2f), color = typeAccent)
                     }
                     Text(
                         text = model.timeClockOnly,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontFamily = FontFamily.Monospace,
-                            fontSize = if (isCompact) 10.sp else 11.sp,
-                            lineHeight = 12.sp,
-                            letterSpacing = (-0.3).sp
+                            fontSize = 11.5.sp,
+                            lineHeight = 13.sp
                         ),
                         fontWeight = FontWeight.SemiBold,
-                        color = typeAccent,
-                        maxLines = 1,
-                        softWrap = false
+                        color = typeAccent
                     )
                     Text(
-                        text = if (model.isStart) "始" else "止",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, lineHeight = 10.sp),
+                        text = model.shortTypeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
                         color = typeAccent.copy(alpha = 0.72f),
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false
+                        fontWeight = FontWeight.Medium
                     )
-                    if (model.isPaired && model.extraStackedCount == 0) {
+                    if (model.isPaired) {
                         Icon(
                             imageVector = Icons.Rounded.Link,
                             contentDescription = "起止相连",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                            modifier = Modifier.size(9.5.dp)
+                            modifier = Modifier.size(10.5.dp)
                         )
-                    }
-                    if (model.extraStackedCount > 0) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
-                                .clickable(onClick = onOpenCluster)
-                                .padding(horizontal = 4.5.dp, vertical = 1.dp)
-                        ) {
-                            Text(
-                                text = "+${model.extraStackedCount}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, lineHeight = 10.sp),
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
                     }
                 }
 
                 Text(
                     text = model.title,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontSize = if (isCompact) 11.5.sp else 12.5.sp,
-                        lineHeight = 15.sp
-                    ),
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp, lineHeight = 16.sp),
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -2159,14 +2196,11 @@ private fun Spatial3DNodeCard(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Text(
                         text = model.countdownText,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = if (isCompact) 8.5.sp else 9.sp,
-                            lineHeight = 11.sp
-                        ),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 11.5.sp),
                         fontWeight = if (model.urgency == TaskUrgency.OVERDUE || model.urgency == TaskUrgency.CRITICAL) {
                             FontWeight.SemiBold
                         } else {
@@ -2180,16 +2214,13 @@ private fun Spatial3DNodeCard(
                     if (model.categoryName != null) {
                         Box(
                             modifier = Modifier
-                                .size(3.5.dp)
+                                .size(3.8.dp)
                                 .clip(CircleShape)
                                 .background(categoryColor.copy(alpha = 0.78f))
                         )
                         Text(
                             text = model.categoryName,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = if (isCompact) 8.5.sp else 9.sp,
-                                lineHeight = 11.sp
-                            ),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 11.5.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f),
                             maxLines = 1,
                             softWrap = false
@@ -2198,22 +2229,239 @@ private fun Spatial3DNodeCard(
                 }
             }
 
-            Spatial3DCircularMedallion(
+            Relief3DCircularMedallion(
                 isCompleted = model.isCompleted,
                 completedSubtasks = model.completedSubtasks,
                 totalSubtasks = model.totalSubtasks,
                 categoryColor = categoryColor,
                 typeAccent = typeAccent,
                 completedColor = waveColors.startNodeColor,
-                sizeDp = if (isCompact) 22.dp else 24.dp,
+                sizeDp = 28.dp,
                 onClick = onToggleComplete
             )
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Spatial3DCircularMedallion(
+private fun Relief3DGroupCard(
+    model: Spatial3DColumnUiModel.Group,
+    onNodeClick: (Long) -> Unit,
+    onNodeFocusToggle: (Long) -> Unit,
+    onToggleComplete: (Long, Boolean) -> Unit,
+    onOpenAll: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val waveColors = LocalWaveLineColors.current
+    val surfaceFill = lerp(waveColors.cardSurface, waveColors.waveBaseStart, 0.04f).copy(alpha = 0.95f)
+    val borderColor = if (model.anyFocused) MaterialTheme.colorScheme.primary.copy(alpha = 0.86f) else waveColors.cardBorder.copy(alpha = 0.84f)
+    val topSheenColor = Color.White.copy(alpha = 0.07f)
+
+    Box(
+        modifier = modifier
+            .graphicsLayer { alpha = if (model.allDimmed && !model.anyFocused) 0.28f else 1f }
+            .drawWithCache {
+                val radius = 22.dp.toPx().coerceAtMost(size.height * 0.34f)
+                val corner = CornerRadius(radius, radius)
+                val borderStroke = Stroke(width = if (model.anyFocused) 1.4.dp.toPx() else 0.9.dp.toPx())
+                val innerInset = 0.75.dp.toPx()
+                val innerCorner = CornerRadius((radius - innerInset).coerceAtLeast(1f), (radius - innerInset).coerceAtLeast(1f))
+                val innerSheen = Brush.verticalGradient(listOf(topSheenColor, Color.Transparent), 0f, size.height * 0.35f)
+                val dockY = size.height * 0.5f
+                onDrawBehind {
+                    drawRoundRect(color = surfaceFill, cornerRadius = corner)
+                    drawRoundRect(
+                        brush = innerSheen,
+                        topLeft = Offset(innerInset, innerInset),
+                        size = Size(size.width - innerInset * 2f, size.height - innerInset * 2f),
+                        cornerRadius = innerCorner
+                    )
+                    drawRoundRect(color = borderColor, cornerRadius = corner, style = borderStroke)
+                    drawCircle(color = waveColors.waveBaseStart.copy(alpha = 0.84f), radius = 2.1.dp.toPx(), center = Offset(0f, dockY))
+                }
+            }
+            .padding(horizontal = 13.dp, vertical = 7.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = model.clockOnly,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace, fontSize = 11.5.sp),
+                        fontWeight = FontWeight.Black,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = "同时刻 · ${model.totalNodeCount}项",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, lineHeight = 10.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                if (model.totalNodeCount > 3) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.secondaryContainer)
+                            .clickable(onClick = onOpenAll)
+                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                    ) {
+                        Text(
+                            text = "展开全部",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, lineHeight = 10.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+
+            model.rows.forEachIndexed { idx, row ->
+                if (idx > 0) {
+                    HorizontalDivider(color = waveColors.cardBorder.copy(alpha = 0.45f), thickness = 0.6.dp)
+                }
+                val catColor = Color(row.categoryColorArgb)
+                val typeAccent = if (row.isStart) waveColors.startNodeColor else waveColors.deadlineNodeColor
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .alpha(if (row.isDimmed) 0.35f else if (row.isCompleted) 0.62f else 1f)
+                        .combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onNodeClick(row.taskId) },
+                            onLongClick = { onNodeFocusToggle(row.taskId) }
+                        )
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Canvas(modifier = Modifier.size(5.5.dp)) {
+                                if (row.isStart) drawCircle(color = typeAccent)
+                                else drawPath(path = fillReliefDiamond(Path(), center, size.minDimension / 2f), color = typeAccent)
+                            }
+                            Text(
+                                text = row.shortTypeLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = typeAccent
+                            )
+                            Text(
+                                text = row.title,
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textDecoration = if (row.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = row.countdownText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (row.categoryName != null) {
+                                Text(
+                                    text = row.categoryName,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                                    color = catColor.copy(alpha = 0.85f),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(if (row.isCompleted) waveColors.startNodeColor else catColor.copy(alpha = 0.08f))
+                            .clickable { onToggleComplete(row.taskId, row.isCompleted) }
+                    ) {
+                        if (row.isCompleted) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "已完成",
+                                tint = Color.White,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        } else {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val sw = 1.3.dp.toPx()
+                                val inset = sw * 0.5f + 0.5.dp.toPx()
+                                drawArc(
+                                    color = catColor.copy(alpha = 0.50f),
+                                    startAngle = 0f,
+                                    sweepAngle = 360f,
+                                    useCenter = false,
+                                    topLeft = Offset(inset, inset),
+                                    size = Size(size.width - inset * 2f, size.height - inset * 2f),
+                                    style = Stroke(width = sw)
+                                )
+                                drawCircle(color = typeAccent.copy(alpha = 0.52f), radius = 2.dp.toPx(), center = center)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (model.totalNodeCount > 3) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .clickable(onClick = onOpenAll)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "还有 ${model.totalNodeCount - 3} 个同时刻节点 · 点击查看全部",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Relief3DCircularMedallion(
     isCompleted: Boolean,
     completedSubtasks: Int,
     totalSubtasks: Int,
@@ -2228,7 +2476,7 @@ private fun Spatial3DCircularMedallion(
     val fillColor by animateColorAsState(
         targetValue = if (isCompleted) completedColor else categoryColor.copy(alpha = 0.08f),
         animationSpec = tween(180),
-        label = "s3d_medallion_fill"
+        label = "r3d_medallion_fill"
     )
 
     Box(
@@ -2248,7 +2496,7 @@ private fun Spatial3DCircularMedallion(
             )
         } else {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val strokeW = 1.6.dp.toPx()
+                val strokeW = 1.7.dp.toPx()
                 val inset = strokeW * 0.5f + 0.5.dp.toPx()
                 val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
                 val topLeft = Offset(inset, inset)
@@ -2281,9 +2529,9 @@ private fun Spatial3DCircularMedallion(
                         useCenter = false,
                         topLeft = topLeft,
                         size = arcSize,
-                        style = Stroke(width = 1.3.dp.toPx())
+                        style = Stroke(width = 1.35.dp.toPx())
                     )
-                    drawCircle(color = typeAccent.copy(alpha = 0.52f), radius = 2.4.dp.toPx(), center = center)
+                    drawCircle(color = typeAccent.copy(alpha = 0.52f), radius = 2.5.dp.toPx(), center = center)
                 }
             }
             if (hasSubtasks) {
@@ -2291,8 +2539,8 @@ private fun Spatial3DCircularMedallion(
                     text = "$completedSubtasks/$totalSubtasks",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 7.5.sp,
-                        lineHeight = 8.sp,
+                        fontSize = 8.sp,
+                        lineHeight = 9.sp,
                         letterSpacing = (-0.4).sp
                     ),
                     fontWeight = FontWeight.Bold,
