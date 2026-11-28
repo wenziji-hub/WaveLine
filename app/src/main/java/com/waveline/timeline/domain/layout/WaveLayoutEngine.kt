@@ -617,7 +617,7 @@ object WaveLayoutEngine {
             var assignedLane = -1
             for (lane in 0 until maxVisibleWaveLanes) {
                 val collides = laneIntervals[lane].any { (s, e) ->
-                    s < span.endXDp + 12f && span.startXDp < e + 12f
+                    s < span.endXDp - 1f && span.startXDp < e - 1f
                 }
                 if (!collides) {
                     assignedLane = lane

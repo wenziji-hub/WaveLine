@@ -44,13 +44,15 @@ data class VerticalTetherObstacle(
     val beakX: Float,
     val beakY: Float,
     val nodeX: Float,
-    val nodeY: Float
+    val nodeY: Float,
+    val bendFrac: Float = 0.5f
 ) {
     constructor(x: Float, yTop: Float, yBottom: Float) : this(
         beakX = x,
         beakY = yTop,
         nodeX = x,
-        nodeY = yBottom
+        nodeY = yBottom,
+        bendFrac = 0.5f
     )
 
     val x: Float get() = (beakX + nodeX) * 0.5f
@@ -214,7 +216,9 @@ data class ResolvedHorizontalPortal(
     val endLaneY: Float,
     val endTailLen: Float,
     val fadeTipPx: Float,
-    val focusedLaneY: Float
+    val focusedLaneY: Float,
+    val startFadeTipPx: Float = fadeTipPx,
+    val endFadeTipPx: Float = fadeTipPx
 )
 
 /**
@@ -231,7 +235,9 @@ data class ResolvedVerticalPortal(
     val endLaneX: Float,
     val endTailLen: Float,
     val fadeTipPx: Float,
-    val focusedLaneX: Float
+    val focusedLaneX: Float,
+    val startFadeTipPx: Float = fadeTipPx,
+    val endFadeTipPx: Float = fadeTipPx
 )
 
 data class VerticalFlowResolution(
@@ -306,7 +312,8 @@ object StarBridgeGeometry {
         val assignedSide = arrayOfNulls<BridgeSide>(n)
         val visited = BooleanArray(n)
 
-        // Track cumulative & local overlap density so bridges balance symmetrically across UPPER & LOWER skies!
+        // Track cumulative, local overlap & containment density so bridges balance symmetrically
+        // across UPPER & LOWER skies AND respect the Max-2-Inner-Contained-Layers ceiling!
         var upperCount = 0
         var lowerCount = 0
         val upperAssigned = mutableListOf<Int>()
@@ -322,6 +329,43 @@ object StarBridgeGeometry {
                 }
             }
             return count
+        }
+
+        fun containsInterval(outerIdx: Int, innerIdx: Int): Boolean {
+            if (outerIdx == innerIdx) return false
+            val o = regularSpans[outerIdx]
+            val inn = regularSpans[innerIdx]
+            if (inn.startXDp < o.startXDp - ENDPOINT_EPS || inn.endXDp > o.endXDp + ENDPOINT_EPS) return false
+            val inSpan = inn.endXDp - inn.startXDp
+            val outSpan = o.endXDp - o.startXDp
+            return inSpan < outSpan - ENDPOINT_EPS || (inSpan <= outSpan + ENDPOINT_EPS && innerIdx > outerIdx)
+        }
+
+        // Estimates containment overflow penalty if [idx] joins [existing] on a sky side:
+        // strongly discourages placing a 3rd+ inner bridge inside an already-full outer umbrella!
+        fun containmentOverflowPenalty(idx: Int, existing: List<Int>): Int {
+            var penalty = 0
+            var ownInnerCount = 0
+            for (o in existing) {
+                if (containsInterval(idx, o)) {
+                    ownInnerCount++
+                } else if (containsInterval(o, idx)) {
+                    // How many bridges are ALREADY inside umbrella `o` on this side?
+                    var currentInnersOfO = 0
+                    for (other in existing) {
+                        if (other != o && containsInterval(o, other)) currentInnersOfO++
+                    }
+                    if (currentInnersOfO >= 2) {
+                        penalty += 150 + (currentInnersOfO - 2) * 90
+                    } else if (currentInnersOfO == 1) {
+                        penalty += 24
+                    }
+                }
+            }
+            if (ownInnerCount > 2) {
+                penalty += (ownInnerCount - 2) * 140
+            }
+            return penalty
         }
 
         // Process larger components first (and longer spans first) so balanced umbrellas anchor both skies early
@@ -355,28 +399,39 @@ object StarBridgeGeometry {
             }
 
             if (isBipartite) {
-                // Evaluate both valid 0-crossing orientations balancing local congestion + preferences:
+                // Evaluate both valid 0-crossing orientations balancing containment cap, local congestion & preferences:
                 // Option A: color 0 -> UPPER, color 1 -> LOWER
                 // Option B: color 0 -> LOWER, color 1 -> UPPER
                 var costA = 0
                 var costB = 0
                 var aUpper = 0
                 var aLower = 0
+                val simUpperA = upperAssigned.toMutableList()
+                val simLowerA = lowerAssigned.toMutableList()
+                val simUpperB = upperAssigned.toMutableList()
+                val simLowerB = lowerAssigned.toMutableList()
                 for (u in comp) {
                     val isZero = (color[u] ?: 0) == 0
-                    val ovU = localOverlapCount(u, upperAssigned)
-                    val ovL = localOverlapCount(u, lowerAssigned)
-                    // Strongly avoid piling 3+ overlapping bridges on one sky when the opposite sky is cleaner!
-                    val congU = ovU * 14 + (ovU - 1).coerceAtLeast(0) * 32
-                    val congL = ovL * 14 + (ovL - 1).coerceAtLeast(0) * 32
+                    val ovUA = localOverlapCount(u, simUpperA)
+                    val ovLA = localOverlapCount(u, simLowerA)
+                    val ovUB = localOverlapCount(u, simUpperB)
+                    val ovLB = localOverlapCount(u, simLowerB)
+                    val congUA = ovUA * 14 + (ovUA - 1).coerceAtLeast(0) * 32 + containmentOverflowPenalty(u, simUpperA)
+                    val congLA = ovLA * 14 + (ovLA - 1).coerceAtLeast(0) * 32 + containmentOverflowPenalty(u, simLowerA)
+                    val congUB = ovUB * 14 + (ovUB - 1).coerceAtLeast(0) * 32 + containmentOverflowPenalty(u, simUpperB)
+                    val congLB = ovLB * 14 + (ovLB - 1).coerceAtLeast(0) * 32 + containmentOverflowPenalty(u, simLowerB)
                     if (isZero) {
                         aUpper++
-                        costA += congU + (if (prefSign[u] > 0) prefSign[u] * 4 else 0)
-                        costB += congL + (if (prefSign[u] < 0) (-prefSign[u]) * 4 else 0)
+                        costA += congUA + (if (prefSign[u] > 0) prefSign[u] * 4 else 0)
+                        costB += congLB + (if (prefSign[u] < 0) (-prefSign[u]) * 4 else 0)
+                        simUpperA.add(u)
+                        simLowerB.add(u)
                     } else {
                         aLower++
-                        costA += congL + (if (prefSign[u] < 0) (-prefSign[u]) * 4 else 0)
-                        costB += congU + (if (prefSign[u] > 0) prefSign[u] * 4 else 0)
+                        costA += congLA + (if (prefSign[u] < 0) (-prefSign[u]) * 4 else 0)
+                        costB += congUB + (if (prefSign[u] > 0) prefSign[u] * 4 else 0)
+                        simLowerA.add(u)
+                        simUpperB.add(u)
                     }
                 }
                 // Balance total upper vs lower visual density
@@ -398,7 +453,7 @@ object StarBridgeGeometry {
                     }
                 }
             } else {
-                // Non-bipartite (odd cycle like K3): greedy degree-ordered min-crossing + local congestion balance
+                // Non-bipartite (odd cycle like K3): greedy degree-ordered min-crossing + containment-aware balance
                 val ordered = comp.sortedWith(
                     compareByDescending<Int> { crossingAdj[it].size }
                         .thenByDescending { regularSpans[it].endXDp - regularSpans[it].startXDp }
@@ -415,8 +470,10 @@ object StarBridgeGeometry {
                     }
                     val ovU = localOverlapCount(u, upperAssigned)
                     val ovL = localOverlapCount(u, lowerAssigned)
-                    val costUpper = crossUpper * 100 + ovU * 14 + (if (prefSign[u] > 0) prefSign[u] * 4 else 0) + upperCount
-                    val costLower = crossLower * 100 + ovL * 14 + (if (prefSign[u] < 0) (-prefSign[u]) * 4 else 0) + lowerCount
+                    val costUpper = crossUpper * 200 + ovU * 14 + containmentOverflowPenalty(u, upperAssigned) +
+                        (if (prefSign[u] > 0) prefSign[u] * 4 else 0) + upperCount
+                    val costLower = crossLower * 200 + ovL * 14 + containmentOverflowPenalty(u, lowerAssigned) +
+                        (if (prefSign[u] < 0) (-prefSign[u]) * 4 else 0) + lowerCount
                     val side = if (costUpper <= costLower) BridgeSide.UPPER else BridgeSide.LOWER
                     assignedSide[u] = side
                     if (side == BridgeSide.UPPER) {
@@ -461,6 +518,40 @@ object StarBridgeGeometry {
                     }
                 }
             }
+        }
+
+        // Post-pass singleton balance polish: non-interleaving (degree-0) bridges sitting inside an
+        // overcrowded >2-inner umbrella migrate cleanly to the opposite sky if it strictly reduces crowding!
+        for (pass in 0..2) {
+            var movedAny = false
+            for (u in (0 until n).sortedBy { regularSpans[it].endXDp - regularSpans[it].startXDp }) {
+                if (crossingAdj[u].isNotEmpty()) continue
+                val cur = assignedSide[u] ?: continue
+                val curList = if (cur == BridgeSide.UPPER) upperAssigned else lowerAssigned
+                val oppList = if (cur == BridgeSide.UPPER) lowerAssigned else upperAssigned
+                val curWithout = curList.filter { it != u }
+                val curPen = containmentOverflowPenalty(u, curWithout) + localOverlapCount(u, curWithout) * 14
+                val oppPen = containmentOverflowPenalty(u, oppList) + localOverlapCount(u, oppList) * 14
+                val prefPenaltyCur = if ((cur == BridgeSide.UPPER && prefSign[u] > 0) || (cur == BridgeSide.LOWER && prefSign[u] < 0)) abs(prefSign[u]) * 4 else 0
+                val prefPenaltyOpp = if ((cur == BridgeSide.UPPER && prefSign[u] < 0) || (cur == BridgeSide.LOWER && prefSign[u] > 0)) abs(prefSign[u]) * 4 else 0
+                if (oppPen + prefPenaltyOpp + 28 < curPen + prefPenaltyCur) {
+                    val opp = if (cur == BridgeSide.UPPER) BridgeSide.LOWER else BridgeSide.UPPER
+                    assignedSide[u] = opp
+                    if (opp == BridgeSide.UPPER) {
+                        lowerAssigned.remove(u)
+                        upperAssigned.add(u)
+                        lowerCount--
+                        upperCount++
+                    } else {
+                        upperAssigned.remove(u)
+                        lowerAssigned.add(u)
+                        upperCount--
+                        lowerCount++
+                    }
+                    movedAny = true
+                }
+            }
+            if (!movedAny) break
         }
 
         // Bottom-up Concentric Tier assignment per side (shortest spans first -> innermost tier 0)
@@ -644,7 +735,8 @@ object StarBridgeGeometry {
         val end: Float,
         val startBase: Float,
         val endBase: Float,
-        val crownCoord: Float
+        val crownCoord: Float,
+        val tier: Int = 0
     )
 
     private data class NodeClearanceZone(
@@ -670,20 +762,198 @@ object StarBridgeGeometry {
     }
 
     /**
-     * Solves organic, non-forced tangent ribbon lamination ("自然顺势上下贴合") for all
-     * surviving non-crossing sky bridges on one side.
+     * Computes crossing-free monotonic inflection fractions in [0.40, 0.60] for bent card guide tethers
+     * on one deck so adjacent shifted cards form a clean parallel ribbon bus with ZERO tether crossings!
      *
-     * Key aesthetic principles (ZERO forced pinching, ZERO S-wiggle, ZERO downward dent!):
-     * 1. Inner arch stays 100% pure & undented — NEVER dragged downward toward the wave or upward.
-     * 2. Outer arch NEVER gets forcibly yanked inward from open sky; it ONLY rides flush along
-     *    the inner arch's top edge (5.0dp pitch) where the raw curves naturally crowd/overlap,
-     *    then lifts off smoothly along a C2 cubic smoothMax tangent fillet (6.0dp) into its pure
-     *    natural rainbow arc once clear!
-     * 3. Shared pins fan out gently over 28dp from behind the node jewel (no abrupt hood flare);
-     *    solo non-shared endpoints detach cleanly with C2 continuity (zero jump at exit).
-     * 4. If two arches stay tightly parallel across their ENTIRE overlap (max gap <= 8.0dp),
-     *    a gentle global crown alignment prevents fidgety micro-slivers while keeping both curves
-     *    purely convex single-peak rainbows.
+     * Mathematical property for P0=(beakX,0), P1=(beakX,f), P2=(nodeX,f), P3=(nodeX,1):
+     * - When a contiguous run shifts rightward (beakX > nodeX): strictly INCREASING f left-to-right
+     *   maximizes horizontal separation and prevents inner/outer cubic S-curves from ever crossing!
+     * - When a contiguous run shifts leftward (beakX < nodeX): strictly DECREASING f left-to-right
+     *   maximizes horizontal separation symmetrically!
+     */
+    fun computeStaggeredTetherBendFracs(
+        beakXs: List<Float>,
+        nodeXs: List<Float>,
+        bentThresholdPx: Float
+    ): List<Float> {
+        val n = min(beakXs.size, nodeXs.size)
+        if (n == 0) return emptyList()
+        val result = FloatArray(n) { 0.50f }
+        var i = 0
+        while (i < n) {
+            val dx = beakXs[i] - nodeXs[i]
+            if (abs(dx) <= bentThresholdPx) {
+                i++
+                continue
+            }
+            val dir = if (dx > 0f) 1 else -1
+            var j = i + 1
+            while (j < n) {
+                val dxJ = beakXs[j] - nodeXs[j]
+                if (abs(dxJ) > bentThresholdPx && (if (dxJ > 0f) 1 else -1) == dir) {
+                    j++
+                } else {
+                    break
+                }
+            }
+            val runLen = j - i
+            val prevWasBent = i > 0 && abs(beakXs[i - 1] - nodeXs[i - 1]) > bentThresholdPx
+            val prevFrac = if (prevWasBent) result[i - 1] else Float.NaN
+            if (runLen >= 2) {
+                var lo = if (runLen == 2) 0.41f else 0.40f
+                var hi = if (runLen == 2) 0.59f else 0.60f
+                // Differentiate seam between opposite-direction bent runs while preserving strict monotonicity!
+                if (prevWasBent) {
+                    if (dir > 0 && abs(lo - prevFrac) < 0.06f) {
+                        lo = (prevFrac + 0.065f).coerceAtMost(0.48f)
+                        hi = 0.60f
+                    } else if (dir < 0 && abs(hi - prevFrac) < 0.06f) {
+                        hi = (prevFrac - 0.065f).coerceAtLeast(0.52f)
+                        lo = 0.40f
+                    }
+                }
+                for (k in 0 until runLen) {
+                    val frac = k.toFloat() / (runLen - 1).toFloat()
+                    result[i + k] = if (dir > 0) {
+                        lo + (hi - lo) * frac
+                    } else {
+                        hi - (hi - lo) * frac
+                    }
+                }
+            } else {
+                val nextWasBent = i + 1 < n && abs(beakXs[i + 1] - nodeXs[i + 1]) > bentThresholdPx
+                result[i] = when {
+                    prevWasBent && abs(0.50f - prevFrac) < 0.06f -> if (prevFrac <= 0.50f) 0.57f else 0.43f
+                    prevWasBent -> 0.50f
+                    nextWasBent -> 0.50f
+                    else -> 0.50f
+                }
+            }
+            i = j
+        }
+        return result.toList()
+    }
+
+    /**
+     * Picks the cleaner pole sign (-1f = upper, +1f = lower) for a long-span portal anchored
+     * at a simultaneous capsule, evaluating ACTUAL geometric clearance against regular Star Bridges
+     * over the immediate departure corridor [anchorX, anchorX +/- probeTailPx] (never naive bridge count!).
+     */
+    fun pickOptimalLongPortalPoleSign(
+        anchorX: Float,
+        isStart: Boolean,
+        probeTailPx: Float,
+        regularBridges: List<ResolvedHorizontalBridge>,
+        horizonArchFactor: Float,
+        defaultUpper: Boolean = true,
+        anchorBaseY: Float = Float.NaN,
+        poleOffsetPx: Float = 0f,
+        regularLaneStepPx: Float = 0f,
+        evalWaveY: ((Float) -> Float)? = null
+    ): Float {
+        val x0 = if (isStart) anchorX else anchorX - probeTailPx
+        val x1 = if (isStart) anchorX + probeTailPx else anchorX
+
+        // If full geometric wave evaluator is supplied, measure true minimum bridge clearance & trap risk!
+        if (evalWaveY != null && !anchorBaseY.isNaN() && poleOffsetPx > 0.5f) {
+            fun evaluateSideRisk(sign: Float): Float {
+                val targetSide = if (sign < 0f) BridgeSide.UPPER else BridgeSide.LOWER
+                val poleY = anchorBaseY + sign * poleOffsetPx
+                var risk = 0f
+                val samples = 10
+                for (b in regularBridges) {
+                    val folded = if (horizonArchFactor > 0.5f) b.isOverflowFolded else b.arc.isOverflowFolded
+                    if (folded) continue
+                    if (b.ex <= x0 + 2f || b.sx >= x1 - 2f) continue
+                    if (horizonArchFactor >= 0.5f && !b.isDemotedToTrack && b.side != targetSide) continue
+                    val sharesPin = (abs(b.sx - anchorX) < 4f && abs(b.sy - poleY) < 6f) ||
+                        (abs(b.ex - anchorX) < 4f && abs(b.ey - poleY) < 6f)
+                    if (sharesPin) {
+                        risk += 18f
+                        continue
+                    }
+                    val o0 = max(x0, b.sx)
+                    val o1 = min(x1, b.ex)
+                    if (o1 <= o0) continue
+                    var minClear = Float.POSITIVE_INFINITY
+                    var trapsPole = false
+                    for (s in 0..samples) {
+                        val tx = o0 + (o1 - o0) * (s.toFloat() / samples)
+                        val ry = evalHorizontalBridgeY(b, tx, horizonArchFactor, regularLaneStepPx, evalWaveY)
+                        val wy = evalWaveY(tx)
+                        // Distance from pole outward toward the bridge on this side
+                        val bridgeAlt = sign * (ry - wy)
+                        val poleAlt = poleOffsetPx
+                        val clear = bridgeAlt - poleAlt
+                        if (clear < minClear) minClear = clear
+                        // Bridge descends across pole altitude (pinching the pocket shut!) -> severe trap risk!
+                        if (bridgeAlt in -2f..(poleAlt + 5f)) {
+                            trapsPole = true
+                        }
+                    }
+                    risk += when {
+                        trapsPole -> 240f
+                        minClear < 6f -> 140f
+                        minClear < 14f -> 65f
+                        minClear < 24f -> 25f
+                        else -> 8f
+                    }
+                }
+                // In wavy mode, reward launching outward away from the wave slope
+                if (horizonArchFactor < 0.5f) {
+                    val probeMidX = if (isStart) anchorX + probeTailPx * 0.5f else anchorX - probeTailPx * 0.5f
+                    val waveDelta = evalWaveY(probeMidX) - anchorBaseY
+                    if (sign * waveDelta > 2f) {
+                        // Wave moves INTO this side -> penalize!
+                        risk += 95f
+                    }
+                }
+                return risk
+            }
+            val upperRisk = evaluateSideRisk(-1f)
+            val lowerRisk = evaluateSideRisk(1f)
+            return when {
+                upperRisk + 1f < lowerRisk -> -1f
+                lowerRisk + 1f < upperRisk -> 1f
+                else -> if (defaultUpper) -1f else 1f
+            }
+        }
+
+        if (horizonArchFactor < 0.35f) return if (defaultUpper) -1f else 1f
+        var upperLoad = 0f
+        var lowerLoad = 0f
+        for (b in regularBridges) {
+            if (b.isDemotedToTrack || b.isOverflowFolded) continue
+            if (b.ex <= x0 + 2f || b.sx >= x1 - 2f) continue
+            // Weight low/descending nearby bridges much heavier than towering outer umbrellas!
+            val distToEnd = if (isStart) (b.ex - anchorX) else (anchorX - b.sx)
+            val weight = when {
+                distToEnd in 1f..(probeTailPx * 1.4f) -> 4.0f
+                b.tier == 0 -> 2.0f
+                else -> 0.8f
+            }
+            if (b.side == BridgeSide.UPPER) upperLoad += weight else lowerLoad += weight
+        }
+        return when {
+            upperLoad + 0.1f < lowerLoad -> -1f
+            lowerLoad + 0.1f < upperLoad -> 1f
+            else -> if (defaultUpper) -1f else 1f
+        }
+    }
+
+    /**
+     * Solves organic, non-forced tangent ribbon lamination ("自然顺势上下贴合") AND smooth
+     * intermediate node/capsule clearance bottom-up in fixed topological order for all surviving sky bridges.
+     *
+     * Key mathematical & aesthetic guarantees:
+     * 1. Bottom-up fixed topological order (tier -> span -> crown): higher tiers laminate directly onto
+     *    ALREADY-FINALIZED lower-tier profiles (including obstacle lift & unimodal smoothing) -> ZERO crossings
+     *    across 2-tier and 3-tier stacks even on extreme 10:1 nested or asymmetric endpoints!
+     * 2. Inner arch stays 100% pure & undented — NEVER dropped or pulled downward by outer ceiling clamps!
+     * 3. Outer arch rides flush along the inner arch's top edge (5.0dp pitch) ONLY where curves crowd,
+     *    then lifts off seamlessly along a C2 cubic smoothMax tangent fillet (6.0dp) into its pure rainbow.
+     * 4. Universal chord-relative unimodal guard eliminates double-humps for BOTH level AND asymmetric
+     *    (PEAK-to-TROUGH / twin-pole) endpoints!
      */
     private fun solveCoupledSkyProfiles(
         curves: List<RawSkyCurve>,
@@ -694,18 +964,16 @@ object StarBridgeGeometry {
         safeDensity: Float
     ): List<CoupledProfileResult> {
         val n = curves.size
-        if (n < 2) {
-            return List(n) { CoupledProfileResult(null, false) }
-        }
+        if (n == 0) return emptyList()
 
         val ribbonPitchPx = 5.0f * safeDensity
+        val minCompressedPitchPx = 3.6f * safeDensity
         val filletRadiusPx = 6.0f * safeDensity
+        val obsFilletPx = 7.5f * safeDensity
         val parallelCrownSnapMaxGapPx = 8.0f * safeDensity
         val pinSpreadLenPx = 28.0f * safeDensity
         val detachLenBasePx = 28.0f * safeDensity
         val sharedEps = 3.0f * safeDensity
-        val sampleMargin = 4.0f * safeDensity
-        val sampleCount = 40
 
         val startShared = BooleanArray(n) { i ->
             val s = curves[i].start
@@ -727,177 +995,277 @@ object StarBridgeGeometry {
             val coord = anchor + (crown - anchor) * evalRainbowArchEnvelope(pos, c.start, c.end)
             return sideSign * (coord - centerCoord)
         }
-        val orderByCrown = (0 until n).sortedBy { sideSign * (curves[it].crownCoord - centerCoord) }
-        for (oi in 1 until n) {
-            val outerIdx = orderByCrown[oi]
-            val cOut = curves[outerIdx]
-            var bestInnerIdx = -1
-            var bestMinSpanGap = Float.POSITIVE_INFINITY
-            for (oj in 0 until oi) {
-                val innerIdx = orderByCrown[oj]
-                val cIn = curves[innerIdx]
-                val o0 = max(cIn.start, cOut.start)
-                val o1 = min(cIn.end, cOut.end)
-                if (o1 - o0 <= 12f * safeDensity) continue
-                // Only consider closely parallel spans (overlap covers >= 72% of outer span)
-                val overlapCoverage = (o1 - o0) / (cOut.end - cOut.start).coerceAtLeast(1f)
-                if (overlapCoverage < 0.72f) continue
-                var maxOverlapGap = 0f
-                for (s in 1..9) {
-                    val tx = o0 + (o1 - o0) * (s / 10f)
-                    val gap = evalCurveAlt(outerIdx, tx, effectiveCrowns[outerIdx]) -
-                        evalCurveAlt(innerIdx, tx, effectiveCrowns[innerIdx])
-                    if (gap > maxOverlapGap) maxOverlapGap = gap
+
+        val topoOrder = (0 until n).sortedWith(
+            compareBy<Int>(
+                { curves[it].tier },
+                { curves[it].end - curves[it].start },
+                { sideSign * (curves[it].crownCoord - centerCoord) },
+                { it }
+            )
+        )
+        if (n >= 2) {
+            for (oi in 1 until n) {
+                val outerIdx = topoOrder[oi]
+                val cOut = curves[outerIdx]
+                var bestInnerIdx = -1
+                var bestMinSpanGap = Float.POSITIVE_INFINITY
+                for (oj in 0 until oi) {
+                    val innerIdx = topoOrder[oj]
+                    val cIn = curves[innerIdx]
+                    val o0 = max(cIn.start, cOut.start)
+                    val o1 = min(cIn.end, cOut.end)
+                    if (o1 - o0 <= 12f * safeDensity) continue
+                    val overlapCoverage = (o1 - o0) / (cOut.end - cOut.start).coerceAtLeast(1f)
+                    if (overlapCoverage < 0.72f) continue
+                    var maxOverlapGap = 0f
+                    for (s in 1..9) {
+                        val tx = o0 + (o1 - o0) * (s / 10f)
+                        val gap = evalCurveAlt(outerIdx, tx, effectiveCrowns[outerIdx]) -
+                            evalCurveAlt(innerIdx, tx, effectiveCrowns[innerIdx])
+                        if (gap > maxOverlapGap) maxOverlapGap = gap
+                    }
+                    if (maxOverlapGap in (ribbonPitchPx + 0.25f * safeDensity)..parallelCrownSnapMaxGapPx &&
+                        maxOverlapGap < bestMinSpanGap
+                    ) {
+                        bestMinSpanGap = maxOverlapGap
+                        bestInnerIdx = innerIdx
+                    }
                 }
-                if (maxOverlapGap in (ribbonPitchPx + 0.25f * safeDensity)..parallelCrownSnapMaxGapPx &&
-                    maxOverlapGap < bestMinSpanGap
-                ) {
-                    bestMinSpanGap = maxOverlapGap
-                    bestInnerIdx = innerIdx
+                if (bestInnerIdx >= 0) {
+                    val trimAlt = (bestMinSpanGap - ribbonPitchPx).coerceIn(0f, 2.8f * safeDensity)
+                    effectiveCrowns[outerIdx] -= sideSign * trimAlt
                 }
-            }
-            if (bestInnerIdx >= 0) {
-                val trimAlt = (bestMinSpanGap - ribbonPitchPx).coerceIn(0f, 2.8f * safeDensity)
-                effectiveCrowns[outerIdx] -= sideSign * trimAlt
             }
         }
 
-        val crownAlts = FloatArray(n) { i -> sideSign * (effectiveCrowns[i] - centerCoord) }
+        // Pre-filter ONLY intermediate node/capsule zones that an individual curve actually intrudes into!
+        val intrudingZones = Array(n) { i ->
+            val c = curves[i]
+            val span = (c.end - c.start).coerceAtLeast(1f)
+            val endGuard = min(14f * safeDensity, span * 0.14f)
+            clearanceZones.filter { z ->
+                z.axisPos > c.start + endGuard && z.axisPos < c.end - endGuard &&
+                    evalCurveAlt(i, z.axisPos, effectiveCrowns[i]) < z.minClearAltitude - 0.25f * safeDensity
+            }
+        }
 
-        fun evalRawCoord(idx: Int, pos: Float): Float {
+        fun evalBaseAltWithObstacleClearance(idx: Int, pos: Float, tierCeilingAlt: Float): Float {
             val c = curves[idx]
             val span = (c.end - c.start).coerceAtLeast(1f)
             val t = ((pos - c.start) / span).coerceIn(0f, 1f)
             val anchor = c.startBase + (c.endBase - c.startBase) * t
-            return anchor + (effectiveCrowns[idx] - anchor) * evalRainbowArchEnvelope(pos, c.start, c.end)
-        }
-
-        fun solveAtPos(pos: Float, targetIdx: Int, coupledOut: BooleanArray): Float {
-            val active = ArrayList<Int>(n)
-            for (i in 0 until n) {
-                val c = curves[i]
-                if (pos >= c.start - 0.05f && pos <= c.end + 0.05f) {
-                    active.add(i)
+            val coord = anchor + (effectiveCrowns[idx] - anchor) * evalRainbowArchEnvelope(pos, c.start, c.end)
+            var alt = sideSign * (coord - centerCoord)
+            val zones = intrudingZones[idx]
+            if (zones.isNotEmpty()) {
+                val endTaperLen = min(22f * safeDensity, span * 0.20f).coerceAtLeast(4f * safeDensity)
+                val endBlend = min(smootherstep(0f, endTaperLen, pos - c.start), smootherstep(0f, endTaperLen, c.end - pos))
+                if (endBlend > 0.001f) {
+                    var obsReq = Float.NEGATIVE_INFINITY
+                    for (z in zones) {
+                        val radius = max(z.halfAxis * 3.2f, 34f * safeDensity)
+                        val dist = abs(pos - z.axisPos)
+                        if (dist < radius) {
+                            val u = 1f - dist / radius
+                            // C2-smooth raised cosine bell peaking smoothly over the capsule jewel
+                            val bell = 0.5f - 0.5f * kotlin.math.cos(PI * u).toFloat()
+                            val target = alt + (z.minClearAltitude - alt).coerceAtLeast(0f) * bell * endBlend
+                            if (target > obsReq) obsReq = target
+                        }
+                    }
+                    if (obsReq > alt) {
+                        val obsCap = max(tierCeilingAlt, alt)
+                        alt = smoothMax(alt, min(obsReq, obsCap), obsFilletPx * endBlend)
+                            .coerceAtMost(obsCap)
+                    }
                 }
             }
-            if (active.size <= 1) return evalRawCoord(targetIdx, pos)
+            return alt
+        }
 
-            val k = active.size
-            val rawAltsMap = FloatArray(n)
-            for (idx in active) {
-                rawAltsMap[idx] = sideSign * (evalRawCoord(idx, pos) - centerCoord)
-            }
-            active.sortWith(
-                compareBy<Int>(
-                    { rawAltsMap[it] },
-                    { crownAlts[it] },
-                    { curves[it].end - curves[it].start },
-                    { it }
-                )
-            )
+        fun evalAttachAt(idx: Int, pos: Float): Float {
+            val c = curves[idx]
+            val span = (c.end - c.start).coerceAtLeast(1f)
+            val detachLen = min(detachLenBasePx, span * 0.28f).coerceAtLeast(6f * safeDensity)
+            val sAtt = if (startShared[idx]) 1f else smootherstep(0f, detachLen, pos - c.start)
+            val eAtt = if (endShared[idx]) 1f else smootherstep(0f, detachLen, c.end - pos)
+            return min(sAtt, eAtt)
+        }
 
-            val hRaw = FloatArray(k) { r -> rawAltsMap[active[r]] }
-            val attach = FloatArray(k) { r ->
-                val idx = active[r]
+        val solvedSamples = arrayOfNulls<FloatArray>(n)
+        val coupledFlags = BooleanArray(n)
+
+        fun evalFinalizedAlt(idx: Int, pos: Float): Float {
+            val samples = solvedSamples[idx]
+            if (samples != null && samples.size >= 2) {
                 val c = curves[idx]
-                val span = (c.end - c.start).coerceAtLeast(1f)
-                val detachLen = min(detachLenBasePx, span * 0.28f).coerceAtLeast(6f * safeDensity)
-                val sAtt = if (startShared[idx]) 1f else smootherstep(0f, detachLen, pos - c.start)
-                val eAtt = if (endShared[idx]) 1f else smootherstep(0f, detachLen, c.end - pos)
-                min(sAtt, eAtt)
+                val t = ((pos - c.start) / (c.end - c.start).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                return sideSign * (sampleUniformProfile(samples, t) - centerCoord)
             }
-
-            // One-sided C2 tangent lamination pass:
-            // Inner rail hNew[0] stays 100% pure & undented; each outer rail glides flush along the
-            // lower rail ONLY where they naturally approach/crowd, peeling off seamlessly along tangent!
-            val hNew = FloatArray(k)
-            hNew[0] = hRaw[0]
-            for (r in 1 until k) {
-                val prevIdx = active[r - 1]
-                val currIdx = active[r]
-                val ca = curves[prevIdx]
-                val cb = curves[currIdx]
-                val pairAttach = min(attach[r - 1], attach[r])
-
-                val distSharedStart = if (abs(ca.start - cb.start) <= sharedEps) abs(pos - ca.start) else Float.POSITIVE_INFINITY
-                val distSharedEnd = if (abs(ca.end - cb.end) <= sharedEps) abs(ca.end - pos) else Float.POSITIVE_INFINITY
-                val minSharedDist = min(distSharedStart, distSharedEnd)
-                val pinSpread = if (minSharedDist < pinSpreadLenPx) smootherstep(0f, pinSpreadLenPx, minSharedDist) else 1f
-
-                val localPitch = ribbonPitchPx * pinSpread * pairAttach
-                val localFillet = filletRadiusPx * pairAttach
-                val floorAlt = hNew[r - 1] + localPitch
-                val lifted = smoothMax(hRaw[r], floorAlt, localFillet)
-                hNew[r] = lifted
-
-                if (pairAttach > 0.25f && (lifted - hNew[r - 1]) < ribbonPitchPx + 2.5f * safeDensity) {
-                    if (prevIdx == targetIdx || currIdx == targetIdx) {
-                        coupledOut[0] = true
-                    }
-                }
-            }
-
-            // Softly clamp ceiling overshoot only if tangent stacking slightly exceeded maxSkyAltitudePx
-            val topOvershoot = hNew[k - 1] - maxSkyAltitudePx
-            if (topOvershoot > 0f) {
-                var obsFloor = 0f
-                for (z in clearanceZones) {
-                    if (abs(pos - z.axisPos) < z.halfAxis + sampleMargin) {
-                        if (z.minClearAltitude > obsFloor) obsFloor = z.minClearAltitude
-                    }
-                }
-                val maxDrop = (hNew[0] - obsFloor).coerceAtLeast(0f)
-                val drop = min(topOvershoot, maxDrop)
-                if (drop > 0f) {
-                    for (r in 0 until k) hNew[r] -= drop
-                }
-            }
-
-            val targetRank = active.indexOf(targetIdx)
-            val resolvedAlt = if (targetRank >= 0) hNew[targetRank] else rawAltsMap[targetIdx]
-            return centerCoord + sideSign * resolvedAlt
+            return evalCurveAlt(idx, pos, effectiveCrowns[idx])
         }
 
-        val results = ArrayList<CoupledProfileResult>(n)
-        for (i in 0 until n) {
+        // Bottom-up topological solve: each arch laminates cleanly onto ALREADY-FINALIZED lower-tier curves!
+        val tierHeadroomReservePx = 4.0f * safeDensity
+        for (rank in 0 until n) {
+            val i = topoOrder[rank]
             val c = curves[i]
             val span = c.end - c.start
-            if (span <= 1f) {
-                results.add(CoupledProfileResult(null, false))
+            if (span <= 1f) continue
+
+            val lowerOverlaps = ArrayList<Int>(rank)
+            for (prevRank in 0 until rank) {
+                val j = topoOrder[prevRank]
+                if (curves[j].start < c.end - 0.5f && c.start < curves[j].end - 0.5f) {
+                    lowerOverlaps.add(j)
+                }
+            }
+            val crownTrimmed = abs(effectiveCrowns[i] - c.crownCoord) > 0.20f
+            if (lowerOverlaps.isEmpty() && intrudingZones[i].isEmpty() && !crownTrimmed) {
                 continue
             }
-            val overlapsAny = (0 until n).any { j ->
-                j != i && curves[j].start < c.end - 0.5f && c.start < curves[j].end - 0.5f
+
+            // Reserve guaranteed headroom strictly above minCompressedPitchPx for any overlapping higher tiers
+            // so even 3-tier asymmetric outer stacks NEVER breach maxSkyAltitudePx!
+            var maxOverlappingTier = c.tier
+            for (j in 0 until n) {
+                if (curves[j].tier > maxOverlappingTier &&
+                    curves[j].start < c.end - 0.5f &&
+                    c.start < curves[j].end - 0.5f
+                ) {
+                    maxOverlappingTier = curves[j].tier
+                }
             }
-            if (!overlapsAny) {
-                results.add(CoupledProfileResult(null, false))
-                continue
-            }
+            val remAbove = (maxOverlappingTier - c.tier).coerceAtLeast(0)
+            val tierCeilingAlt = (maxSkyAltitudePx - remAbove * tierHeadroomReservePx)
+                .coerceAtLeast(min(maxSkyAltitudePx, 10f * safeDensity))
+
+            val sampleCount = (span / (12f * safeDensity)).toInt().coerceIn(40, 88)
             val arr = FloatArray(sampleCount + 1)
-            val coupledFlag = booleanArrayOf(false)
+            val preGuardAlts = FloatArray(sampleCount + 1)
             arr[0] = c.startBase
             arr[sampleCount] = c.endBase
+            preGuardAlts[0] = sideSign * (c.startBase - centerCoord)
+            preGuardAlts[sampleCount] = sideSign * (c.endBase - centerCoord)
             var maxDelta = 0f
+
             for (s in 1 until sampleCount) {
-                val pos = c.start + span * (s.toFloat() / sampleCount)
-                val solved = solveAtPos(pos, i, coupledFlag)
-                arr[s] = solved
-                val rawOriginal = run {
-                    val t = ((pos - c.start) / span).coerceIn(0f, 1f)
-                    val anchor = c.startBase + (c.endBase - c.startBase) * t
-                    anchor + (c.crownCoord - anchor) * evalRainbowArchEnvelope(pos, c.start, c.end)
+                val t = s.toFloat() / sampleCount
+                val pos = c.start + span * t
+                var alt = evalBaseAltWithObstacleClearance(i, pos, tierCeilingAlt)
+
+                if (lowerOverlaps.isNotEmpty()) {
+                    val attSelf = evalAttachAt(i, pos)
+                    var maxFloorAlt = Float.NEGATIVE_INFINITY
+                    for (j in lowerOverlaps) {
+                        val cj = curves[j]
+                        if (pos < cj.start - 0.05f || pos > cj.end + 0.05f) continue
+                        val lowerAlt = evalFinalizedAlt(j, pos)
+                        val pairAttach = min(evalAttachAt(j, pos), attSelf)
+                        val distSharedStart = if (abs(cj.start - c.start) <= sharedEps) abs(pos - cj.start) else Float.POSITIVE_INFINITY
+                        val distSharedEnd = if (abs(cj.end - c.end) <= sharedEps) abs(cj.end - pos) else Float.POSITIVE_INFINITY
+                        val minSharedDist = min(distSharedStart, distSharedEnd)
+                        val pinSpread = if (minSharedDist < pinSpreadLenPx) smootherstep(0f, pinSpreadLenPx, minSharedDist) else 1f
+
+                        // Softly adapt pitch ONLY near sky ceiling without EVER denting inner arch!
+                        val headroomPitch = (tierCeilingAlt - lowerAlt).coerceIn(minCompressedPitchPx, ribbonPitchPx)
+                        val localPitch = headroomPitch * pinSpread * pairAttach
+                        val localFillet = filletRadiusPx * pairAttach
+                        val floorAlt = lowerAlt + localPitch
+                        if (floorAlt > maxFloorAlt) maxFloorAlt = floorAlt
+                        val lifted = smoothMax(alt, floorAlt, localFillet)
+
+                        if (pairAttach > 0.25f && (lifted - lowerAlt) < ribbonPitchPx + 2.5f * safeDensity) {
+                            coupledFlags[i] = true
+                            coupledFlags[j] = true
+                        }
+                        alt = lifted
+                    }
+                    val capAlt = max(tierCeilingAlt, maxFloorAlt)
+                    if (alt > capAlt) alt = capAlt
                 }
+
+                preGuardAlts[s] = alt
+                val solved = centerCoord + sideSign * alt
+                arr[s] = solved
+                val anchor = c.startBase + (c.endBase - c.startBase) * t
+                val rawOriginal = anchor + (c.crownCoord - anchor) * evalRainbowArchEnvelope(pos, c.start, c.end)
                 val d = abs(solved - rawOriginal)
                 if (d > maxDelta) maxDelta = d
             }
+
+            // Universal chord-relative unimodal guard for coupled outer arches (level AND asymmetric endpoints!):
+            // Enforces single-peak rise/descent relative to the start-to-end chord so peeling off a foot-side
+            // inner arch NEVER creates a double-hump dip (and strictly lifts outward -> zero crossing risk!),
+            // while clamping post-unimodal altitude to tierCeilingAlt <= maxSkyAltitudePx (preserving both
+            // zero-crossing separation above preGuardAlts and unimodality since min(unimodal, linear) is unimodal!).
             val hasTrimOrShift = maxDelta > 0.20f
-            if (hasTrimOrShift || coupledFlag[0]) {
-                results.add(CoupledProfileResult(if (hasTrimOrShift) arr else null, coupledFlag[0]))
-            } else {
-                results.add(CoupledProfileResult(null, false))
+            if (hasTrimOrShift && c.tier > 0) {
+                val anchors = FloatArray(sampleCount + 1) { s ->
+                    c.startBase + (c.endBase - c.startBase) * (s.toFloat() / sampleCount)
+                }
+                val excess = FloatArray(sampleCount + 1) { s -> sideSign * (arr[s] - anchors[s]) }
+                // Locate natural summit of raw chord-excess curve (clamped to middle 50% of span)
+                var peakIdx = sampleCount / 2
+                var maxRawExcess = Float.NEGATIVE_INFINITY
+                val minPeakIdx = (sampleCount / 4).coerceAtLeast(1)
+                val maxPeakIdx = ((sampleCount * 3) / 4).coerceAtMost(sampleCount - 1)
+                for (s in minPeakIdx..maxPeakIdx) {
+                    val t = s.toFloat() / sampleCount
+                    val pos = c.start + span * t
+                    val rawExc = sideSign * (effectiveCrowns[i] - anchors[s]) * evalRainbowArchEnvelope(pos, c.start, c.end)
+                    if (rawExc > maxRawExcess) {
+                        maxRawExcess = rawExc
+                        peakIdx = s
+                    }
+                }
+                var didClamp = false
+                var runMax = excess[0]
+                for (s in 1..peakIdx) {
+                    if (excess[s] < runMax) {
+                        excess[s] = runMax
+                        didClamp = true
+                    } else {
+                        runMax = excess[s]
+                    }
+                }
+                runMax = excess[sampleCount]
+                for (s in sampleCount - 1 downTo peakIdx) {
+                    if (excess[s] < runMax) {
+                        excess[s] = runMax
+                        didClamp = true
+                    } else {
+                        runMax = excess[s]
+                    }
+                }
+                if (didClamp) {
+                    val smoothed = excess.copyOf()
+                    for (s in 1 until sampleCount) {
+                        val blend = 0.22f * excess[s - 1] + 0.56f * excess[s] + 0.22f * excess[s + 1]
+                        if (blend > smoothed[s]) smoothed[s] = blend
+                    }
+                    for (s in 1 until sampleCount) {
+                        val candidateCoord = anchors[s] + sideSign * smoothed[s]
+                        val ceilingAlt = max(tierCeilingAlt, preGuardAlts[s])
+                        val candidateAlt = sideSign * (candidateCoord - centerCoord)
+                        arr[s] = if (candidateAlt > ceilingAlt) {
+                            centerCoord + sideSign * ceilingAlt
+                        } else {
+                            candidateCoord
+                        }
+                    }
+                }
+            }
+
+            if (hasTrimOrShift) {
+                solvedSamples[i] = arr
             }
         }
-        return results
+
+        return (0 until n).map { i ->
+            CoupledProfileResult(samples = solvedSamples[i], hasCoupledRibbon = coupledFlags[i])
+        }
     }
 
     private fun evalGentleParallelTrackOffset(
@@ -918,7 +1286,7 @@ object StarBridgeGeometry {
      * Evaluates the Y coordinate of a resolved horizontal regular bridge at [x],
      * smoothly morphing between wavy track styles (horizonArchFactor = 0) and silky Star Bridge (horizonArchFactor = 1).
      * Supports organic tangent ribbon lamination when [ResolvedHorizontalBridge.coupledStarYs] is present,
-     * and natural tight parallel wave flow in mountain-wave / demoted track modes.
+     * and natural tight parallel wave flow in mountain-wave / calm demoted horizon-spine modes.
      */
     fun evalHorizontalBridgeY(
         bridge: ResolvedHorizontalBridge,
@@ -927,13 +1295,30 @@ object StarBridgeGeometry {
         laneStepPx: Float,
         baseWaveY: (Float) -> Float
     ): Float {
+        val hasSpan = bridge.ex - bridge.sx > 1f
+        if (horizonArchFactor >= 0.9995f && hasSpan) {
+            return if (bridge.isDemotedToTrack) {
+                val rawDemotedOffset = computeWaveLaneOffsetPx(bridge.demotedTrackLane, laneStepPx * 0.60f)
+                baseWaveY(x) + evalGentleParallelTrackOffset(x, rawDemotedOffset, baseWaveY)
+            } else {
+                val t = ((x - bridge.sx) / (bridge.ex - bridge.sx)).coerceIn(0f, 1f)
+                if (bridge.coupledStarYs != null && bridge.coupledStarYs.size >= 2) {
+                    sampleUniformProfile(bridge.coupledStarYs, t)
+                } else {
+                    val anchorBlendY = bridge.sy + (bridge.ey - bridge.sy) * t
+                    val env = evalRainbowArchEnvelope(x, bridge.sx, bridge.ex)
+                    anchorBlendY + (bridge.crownY - anchorBlendY) * env
+                }
+            }
+        }
         val rawWaveOffset = computeWaveLaneOffsetPx(bridge.arc.laneIndex, laneStepPx)
         val waveY = baseWaveY(x) + evalGentleParallelTrackOffset(x, rawWaveOffset, baseWaveY)
-        if (horizonArchFactor <= 0.001f || bridge.ex - bridge.sx <= 1f) {
+        if (horizonArchFactor <= 0.001f || !hasSpan) {
             return waveY
         }
         val horizonY = if (bridge.isDemotedToTrack) {
-            val rawDemotedOffset = computeWaveLaneOffsetPx(bridge.demotedTrackLane, laneStepPx * 0.84f)
+            // Sleek micro-offset calm horizon spine rails (never creates bulky parallel walls!)
+            val rawDemotedOffset = computeWaveLaneOffsetPx(bridge.demotedTrackLane, laneStepPx * 0.60f)
             baseWaveY(x) + evalGentleParallelTrackOffset(x, rawDemotedOffset, baseWaveY)
         } else {
             val t = ((x - bridge.sx) / (bridge.ex - bridge.sx)).coerceIn(0f, 1f)
@@ -958,13 +1343,29 @@ object StarBridgeGeometry {
         laneStepPx: Float,
         baseWaveX: (Float) -> Float
     ): Float {
+        val hasSpan = bridge.ey - bridge.sy > 1f
+        if (horizonArchFactor >= 0.9995f && hasSpan) {
+            return if (bridge.isDemotedToTrack) {
+                val rawDemotedOffset = if (bridge.demotedTrackLane <= 0) 0f else -bridge.demotedTrackLane * laneStepPx * 0.60f
+                baseWaveX(y) + evalGentleParallelTrackOffset(y, rawDemotedOffset, baseWaveX)
+            } else {
+                val t = ((y - bridge.sy) / (bridge.ey - bridge.sy)).coerceIn(0f, 1f)
+                if (bridge.coupledStarXs != null && bridge.coupledStarXs.size >= 2) {
+                    sampleUniformProfile(bridge.coupledStarXs, t)
+                } else {
+                    val anchorBlendX = bridge.sx + (bridge.ex - bridge.sx) * t
+                    val env = evalRainbowArchEnvelope(y, bridge.sy, bridge.ey)
+                    anchorBlendX + (bridge.crownX - anchorBlendX) * env
+                }
+            }
+        }
         val rawWaveOffset = if (bridge.arc.laneIndex <= 0) 0f else -bridge.arc.laneIndex * laneStepPx
         val waveX = baseWaveX(y) + evalGentleParallelTrackOffset(y, rawWaveOffset, baseWaveX)
-        if (horizonArchFactor <= 0.001f || bridge.ey - bridge.sy <= 1f) {
+        if (horizonArchFactor <= 0.001f || !hasSpan) {
             return waveX
         }
         val horizonX = if (bridge.isDemotedToTrack) {
-            val rawDemotedOffset = if (bridge.demotedTrackLane <= 0) 0f else -bridge.demotedTrackLane * laneStepPx * 0.84f
+            val rawDemotedOffset = if (bridge.demotedTrackLane <= 0) 0f else -bridge.demotedTrackLane * laneStepPx * 0.60f
             baseWaveX(y) + evalGentleParallelTrackOffset(y, rawDemotedOffset, baseWaveX)
         } else {
             val t = ((y - bridge.sy) / (bridge.ey - bridge.sy)).coerceIn(0f, 1f)
@@ -1179,7 +1580,7 @@ object StarBridgeGeometry {
                 for (obs in intermediateNodes) {
                     if (obs.x > sx + sampleMargin && obs.x < ex - sampleMargin) {
                         val env = evalRainbowArchEnvelope(obs.x, sx, ex)
-                        if (env > 0.28f) {
+                        if (env > 0.16f) {
                             val tObs = ((obs.x - sx) / span).coerceIn(0f, 1f)
                             val anchorBlendY = sy + (ey - sy) * tObs
                             val targetY = if (side == BridgeSide.UPPER) {
@@ -1188,7 +1589,8 @@ object StarBridgeGeometry {
                                 obs.y + obs.halfH + nodeClearPad
                             }
                             val neededCrownY = anchorBlendY + (targetY - anchorBlendY) / env
-                            val neededHeight = sideSign * (neededCrownY - centerYPx) - spineMaxExcursionPx
+                            val neededHeight = (sideSign * (neededCrownY - centerYPx) - spineMaxExcursionPx)
+                                .coerceAtMost(safeMaxArch)
                             if (neededHeight > minNodeFloor) minNodeFloor = neededHeight
                             if (height < neededHeight) height = neededHeight
                         }
@@ -1199,8 +1601,6 @@ object StarBridgeGeometry {
                     val overlaps = inner.sx < ex - ENDPOINT_EPS && sx < inner.ex - ENDPOINT_EPS
                     if (!overlaps) continue
                     var minRequiredHeight = inner.heightPx + minTierGapPx * 0.85f
-                    // For nested pure sin(PI*t) arches (including shared start/end), ensure the outer arch
-                    // rises steeply enough to stay cleanly outside the inner arch whenever sky headroom permits.
                     if (inner.sx >= sx - ENDPOINT_EPS && inner.ex <= ex + ENDPOINT_EPS) {
                         val innerSpan = (inner.ex - inner.sx).coerceAtLeast(1f)
                         val nestedPad = minTierGapPx * 0.42f
@@ -1246,58 +1646,28 @@ object StarBridgeGeometry {
                 }
                 finalHeights[i] = finalH.coerceIn(minFinalFloor, safeMaxArch)
             }
+            val initialHeights = finalHeights.copyOf()
 
             val crowns = FloatArray(resolved.size) { i ->
                 centerYPx + sideSign * (spineMaxExcursionPx + finalHeights[i])
             }
 
-            // --- Intelligent Conflict Demotion Decision Algorithm ---
-            // Detect same-side sky arch crossings or severe visual collisions between pure sin(PI*t) arches
+            // --- Stage 1: Pure Topological Interleaving Elimination ---
+            // Resolve ONLY true strict interleaving conflicts FIRST so cleanly nested concentric
+            // bridges are NEVER prematurely demoted due to pre-lamination compression!
             val m = resolved.size
             val conflictAdj = Array(m) { HashSet<Int>() }
-            fun evalSkyY(idx: Int, x: Float): Float {
-                val b = resolved[idx]
-                val t = ((x - b.sx) / (b.ex - b.sx).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                val anchorY = b.sy + (b.ey - b.sy) * t
-                return anchorY + (crowns[idx] - anchorY) * evalRainbowArchEnvelope(x, b.sx, b.ex)
-            }
             for (i in 0 until m) {
                 val a = resolved[i]
                 for (j in i + 1 until m) {
                     val b = resolved[j]
-                    val o0 = max(a.sx, b.sx) + sampleMargin
-                    val o1 = min(a.ex, b.ex) - sampleMargin
-                    if (o1 <= o0) continue
-                    var conflicts = strictlyInterleaves(a.sx, a.ex, b.sx, b.ex)
-                    if (!conflicts) {
-                        var prevDiff: Float? = null
-                        val samples = 16
-                        for (s in 0..samples) {
-                            val tx = o0 + (o1 - o0) * (s.toFloat() / samples)
-                            val diff = evalSkyY(i, tx) - evalSkyY(j, tx)
-                            val envA = evalRainbowArchEnvelope(tx, a.sx, a.ex)
-                            val envB = evalRainbowArchEnvelope(tx, b.sx, b.ex)
-                            val sharedEndProximity = min(envA, envB).coerceIn(0f, 1f)
-                            val reqCollapse = minSkyCollapsePx * sharedEndProximity
-                            if (prevDiff != null && prevDiff * diff < 0f) {
-                                conflicts = true
-                                break
-                            }
-                            if (sharedEndProximity > 0.28f && abs(diff) < reqCollapse) {
-                                conflicts = true
-                                break
-                            }
-                            if (abs(diff) > 0.35f) prevDiff = diff
-                        }
-                    }
-                    if (conflicts) {
+                    if (strictlyInterleaves(a.sx, a.ex, b.sx, b.ex)) {
                         conflictAdj[i].add(j)
                         conflictAdj[j].add(i)
                     }
                 }
             }
 
-            // Count strictly/weakly contained inner curves on the same side for each bridge
             val maxSideSpan = resolved.maxOfOrNull { it.ex - it.sx } ?: 1f
             val baseScores = FloatArray(m) { i ->
                 val a = resolved[i]
@@ -1342,8 +1712,8 @@ object StarBridgeGeometry {
                 finalDecisionScore[bestIdx] = bestScore
             }
 
-            // --- Step 2B: HARD MAX-2 INNER CONTAINED LAYERS RULE ("一个彩虹桥内最多只能内包含两层，
-            // 非包含关系的内部两个桥也算两层，留最上面和最下面的层") + Max-3 Vertical Slice Ceiling ---
+            // --- Stage 2: HARD MAX-2 INNER CONTAINED LAYERS RULE ("一个彩虹桥内最多只能内包含两层，
+            // 非包含关系的内部两个桥也算两层，留最上面和最下面的层") on the clean Laminar Forest! ---
             fun isInnerOf(innerIdx: Int, outerIdx: Int): Boolean {
                 if (innerIdx == outerIdx) return false
                 val inner = resolved[innerIdx]
@@ -1352,7 +1722,12 @@ object StarBridgeGeometry {
                 val inSpan = inner.ex - inner.sx
                 val outSpan = outer.ex - outer.sx
                 if (inSpan < outSpan - ENDPOINT_EPS) return true
-                return inSpan <= outSpan + ENDPOINT_EPS && finalHeights[innerIdx] < finalHeights[outerIdx] - 0.1f
+                if (inSpan <= outSpan + ENDPOINT_EPS) {
+                    // Identical span tie-break: higher-priority (lower baseScore) stays outer umbrella!
+                    return baseScores[innerIdx] > baseScores[outerIdx] + 0.01f ||
+                        (abs(baseScores[innerIdx] - baseScores[outerIdx]) <= 0.01f && innerIdx < outerIdx)
+                }
+                return false
             }
 
             while (true) {
@@ -1370,40 +1745,62 @@ object StarBridgeGeometry {
                 }
                 if (violatingOuter < 0) break
 
-                // Keep topmost (violatingOuter) and protect bottommost tier-0 anchor; demote cluttered middle layers first!
-                val minInnerHeight = violatingInners.minOf { finalHeights[it] }
-                val bottommostGroup = violatingInners.filter { finalHeights[it] <= minInnerHeight + 3f * safeDensity }
-                val protectedBottomIdx = bottommostGroup.minByOrNull { baseScores[it] } ?: -1
+                // Topological layer classification inside violatingOuter (NOT raw pixel height!):
+                // - Bottommost leaves: have 0 surviving sky bridges strictly inside them!
+                // - Middle sandwich layers: have at least 1 inner sky bridge AND sit inside violatingOuter!
+                val leafInners = violatingInners.filter { cIdx ->
+                    violatingInners.none { other -> other != cIdx && isInnerOf(other, cIdx) }
+                }
+                val nonLeafInners = violatingInners.filter { it !in leafInners }
+                val protectedBottomIdx = leafInners.minByOrNull { baseScores[it] } ?: -1
+                // In deep 4+ nested chains (P ⊃ M_top ⊃ M_mid ⊃ B), protect the highest non-leaf slightly
+                // less than bottommost leaf so middle-of-the-middle sandwich demotes FIRST!
+                val highestNonLeafIdx = nonLeafInners.maxByOrNull { cIdx ->
+                    violatingInners.count { other -> isInnerOf(other, cIdx) }
+                } ?: -1
 
+                // Strict lexicographic structural priority ("留最上面和最下面的层"):
+                // Class 3: Deep middle-of-middle sandwich layers (demote FIRST)
+                // Class 2: Remaining non-leaf middle sandwich layers (demote BEFORE ANY leaf, even expired leaves!)
+                // Class 1: Non-primary leaf siblings (demote ONLY when 3+ bottommost leaves exist inside outer)
+                // Class 0: Protected best bottommost leaf anchor (demote LAST)
+                // Within each class, higher baseScores (completed/expired/shorter) demotes first!
                 var bestDemoteIdx = -1
+                var bestDemoteClass = -1
                 var bestDemoteScore = Float.NEGATIVE_INFINITY
                 for (cIdx in violatingInners) {
                     if (focusedTaskId != null && resolved[cIdx].arc.taskId == focusedTaskId) continue
-                    val isBottommost = cIdx in bottommostGroup
-                    val layerBias = when {
-                        !isBottommost -> 210f             // Middle sandwich layer -> demote first! ("留最上面和最下面")
-                        cIdx == protectedBottomIdx -> -180f // Protect bottommost anchor layer!
-                        else -> 40f                        // Extra bottom sibling when 3+ disjoint sit inside P
+                    val isLeaf = cIdx in leafInners
+                    val demoteClass = when {
+                        !isLeaf && nonLeafInners.size >= 2 && cIdx != highestNonLeafIdx -> 3
+                        !isLeaf -> 2
+                        cIdx == protectedBottomIdx -> 0
+                        else -> 1
                     }
-                    val score = baseScores[cIdx] + layerBias
-                    if (score > bestDemoteScore + 0.01f ||
-                        (abs(score - bestDemoteScore) <= 0.01f && bestDemoteIdx >= 0 &&
-                            (resolved[cIdx].ex - resolved[cIdx].sx) < (resolved[bestDemoteIdx].ex - resolved[bestDemoteIdx].sx))
-                    ) {
+                    val score = baseScores[cIdx]
+                    val betterClass = demoteClass > bestDemoteClass
+                    val sameClassBetterScore = demoteClass == bestDemoteClass && (
+                        score > bestDemoteScore + 0.01f ||
+                            (abs(score - bestDemoteScore) <= 0.01f && bestDemoteIdx >= 0 &&
+                                (resolved[cIdx].ex - resolved[cIdx].sx) < (resolved[bestDemoteIdx].ex - resolved[bestDemoteIdx].sx))
+                        )
+                    if (betterClass || sameClassBetterScore) {
+                        bestDemoteClass = demoteClass
                         bestDemoteScore = score
                         bestDemoteIdx = cIdx
                     }
                 }
                 if (bestDemoteIdx < 0) break
                 demoted[bestDemoteIdx] = true
-                finalDecisionScore[bestDemoteIdx] = bestDemoteScore
+                finalDecisionScore[bestDemoteIdx] = bestDemoteScore + bestDemoteClass * 1000f
             }
 
-            // Also ensure no single vertical slice x stacks more than 3 sky arches (topmost + at most 2 inner)
+            // Safety vertical slice cap: no single x ever stacks > 3 sky arches (topmost + at most 2 inner)
             while (true) {
                 val skyNow = (0 until m).filter { !demoted[it] }
                 if (skyNow.size <= 3) break
                 var worstIdx = -1
+                var worstClass = -1
                 var worstScore = Float.NEGATIVE_INFINITY
                 for (idx in skyNow) {
                     if (focusedTaskId != null && resolved[idx].arc.taskId == focusedTaskId) continue
@@ -1411,11 +1808,12 @@ object StarBridgeGeometry {
                     val midX = (tb.sx + tb.ex) * 0.5f
                     val stackAtMid = skyNow.filter { o -> resolved[o].sx < midX && resolved[o].ex > midX }
                     if (stackAtMid.size > 3) {
-                        val minH = stackAtMid.minOf { finalHeights[it] }
-                        val maxH = stackAtMid.maxOf { finalHeights[it] }
-                        val isMiddle = finalHeights[idx] > minH + 2f * safeDensity && finalHeights[idx] < maxH - 2f * safeDensity
-                        val sc = baseScores[idx] + (if (isMiddle) 200f else 0f)
-                        if (sc > worstScore) {
+                        val hasInner = stackAtMid.any { o -> o != idx && isInnerOf(o, idx) }
+                        val hasOuter = stackAtMid.any { o -> o != idx && isInnerOf(idx, o) }
+                        val sliceClass = if (hasInner && hasOuter) 1 else 0
+                        val sc = baseScores[idx]
+                        if (sliceClass > worstClass || (sliceClass == worstClass && sc > worstScore)) {
+                            worstClass = sliceClass
                             worstScore = sc
                             worstIdx = idx
                         }
@@ -1423,14 +1821,27 @@ object StarBridgeGeometry {
                 }
                 if (worstIdx < 0) break
                 demoted[worstIdx] = true
-                finalDecisionScore[worstIdx] = worstScore
+                finalDecisionScore[worstIdx] = worstScore + worstClass * 1000f
             }
 
-            // --- Step 2C: Re-pack surviving sky bridges into clean, generous, spacious tiers (0..2)! ---
+            // --- Stage 3: Spacious Tier Re-Pack (tier 0..2 ONLY) + Stage 4: Fixed-Order C2 Lamination ---
             val skyIndices = (0 until m).filter { !demoted[it] }.toMutableList()
             val finalTiers = IntArray(m) { resolved[it].tier }
+            var coupledByIdx = HashMap<Int, CoupledProfileResult>()
+            val obsZones = intermediateNodes.map { obs ->
+                val targetY = if (side == BridgeSide.UPPER) obs.y - obs.halfH - nodeClearPad else obs.y + obs.halfH + nodeClearPad
+                NodeClearanceZone(
+                    axisPos = obs.x,
+                    halfAxis = obs.halfW,
+                    minClearAltitude = sideSign * (targetY - centerYPx)
+                )
+            }
+
             for (repackPass in 0..2) {
-                if (skyIndices.isEmpty()) break
+                if (skyIndices.isEmpty()) {
+                    coupledByIdx = HashMap()
+                    break
+                }
                 val packedHeights = HashMap<Int, Float>(skyIndices.size)
                 val packedTiers = HashMap<Int, Int>(skyIndices.size)
                 val rawRepacked = HashMap<Int, Float>(skyIndices.size)
@@ -1454,7 +1865,7 @@ object StarBridgeGeometry {
                         val inner = resolved[prevIdx]
                         if (!(inner.sx < tb.ex - ENDPOINT_EPS && tb.sx < inner.ex - ENDPOINT_EPS)) continue
                         val prevH = rawRepacked[prevIdx] ?: continue
-                        var req = prevH + minTierGapPx * 0.90f
+                        var req = prevH + minTierGapPx * 0.92f
                         if (inner.sx >= tb.sx - ENDPOINT_EPS && inner.ex <= tb.ex + ENDPOINT_EPS) {
                             val innerSpan = (inner.ex - inner.sx).coerceAtLeast(1f)
                             val nestedPad = minTierGapPx * 0.44f
@@ -1489,6 +1900,13 @@ object StarBridgeGeometry {
                         val need = (packedHeights[prevIdx] ?: 0f) + minGap
                         if (need > fh) fh = min(need, maxAllowed)
                     }
+                    // Preserve monotonic crown dominance above any demoted strictly-contained inner bridges too
+                    for (j in 0 until m) {
+                        if (demoted[j] && isInnerOf(j, idx)) {
+                            val needDem = initialHeights[j] + 5.5f * safeDensity
+                            if (needDem > fh) fh = min(needDem, maxAllowed)
+                        }
+                    }
                     val clampedH = fh.coerceIn(minFinalFloor, safeMaxArch)
                     packedHeights[idx] = clampedH
                     finalHeights[idx] = clampedH
@@ -1496,7 +1914,34 @@ object StarBridgeGeometry {
                     finalTiers[idx] = tNew
                 }
 
-                // Safety check: confirm ZERO sky crossings remain after spacious re-pack
+                // Solve fixed-order C2 tangent lamination + smooth intermediate capsule clearance!
+                val skyRawCurves = skyIndices.map { idx ->
+                    val tb = resolved[idx]
+                    RawSkyCurve(tb.sx, tb.ex, tb.sy, tb.ey, crowns[idx], finalTiers[idx])
+                }
+                val coupledProfiles = solveCoupledSkyProfiles(
+                    curves = skyRawCurves,
+                    sideSign = sideSign,
+                    centerCoord = centerYPx,
+                    maxSkyAltitudePx = spineMaxExcursionPx + safeMaxArch,
+                    clearanceZones = obsZones,
+                    safeDensity = safeDensity
+                )
+                coupledByIdx = HashMap(skyIndices.size)
+                skyIndices.forEachIndexed { posInSky, origIdx ->
+                    coupledByIdx[origIdx] = coupledProfiles[posInSky]
+                }
+
+                // Final safety audit on ACTUAL post-lamination curves: confirms ZERO crossings!
+                fun evalFinalSkyY(idx: Int, x: Float): Float {
+                    val b = resolved[idx]
+                    val t = ((x - b.sx) / (b.ex - b.sx).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    val samples = coupledByIdx[idx]?.samples
+                    if (samples != null && samples.size >= 2) return sampleUniformProfile(samples, t)
+                    val anchorY = b.sy + (b.ey - b.sy) * t
+                    return anchorY + (crowns[idx] - anchorY) * evalRainbowArchEnvelope(x, b.sx, b.ex)
+                }
+
                 var crossedDemote = -1
                 var crossedScore = Float.NEGATIVE_INFINITY
                 for (aPos in skyIndices.indices) {
@@ -1510,10 +1955,17 @@ object StarBridgeGeometry {
                         if (o1 <= o0) continue
                         var prevD: Float? = null
                         var hits = false
-                        for (s in 0..14) {
-                            val tx = o0 + (o1 - o0) * (s / 14f)
-                            val diff = evalSkyY(i, tx) - evalSkyY(j, tx)
+                        for (s in 0..24) {
+                            val tx = o0 + (o1 - o0) * (s / 24f)
+                            val diff = evalFinalSkyY(i, tx) - evalFinalSkyY(j, tx)
+                            val envA = evalRainbowArchEnvelope(tx, a.sx, a.ex)
+                            val envB = evalRainbowArchEnvelope(tx, b.sx, b.ex)
+                            val endProx = min(envA, envB).coerceIn(0f, 1f)
                             if (prevD != null && prevD * diff < 0f) {
+                                hits = true
+                                break
+                            }
+                            if (endProx > 0.30f && abs(diff) < minSkyCollapsePx * endProx) {
                                 hits = true
                                 break
                             }
@@ -1534,11 +1986,11 @@ object StarBridgeGeometry {
                 skyIndices.remove(crossedDemote)
             }
 
-            // --- Step 2D: Priority 3-Lane Cap + Quiet Spine Folding for demoted track bridges ---
+            // --- Stage 5: Calm 2-Lane Cap + Quiet Spine Folding for demoted HORIZON_ARC tracks ---
             val demotedIndices = (0 until m).filter { demoted[it] }.sortedWith(
                 compareBy<Int>({ baseScores[it] }, { resolved[it].sx }, { resolved[it].arc.taskId })
             )
-            val maxDemotedVisibleLanes = 3
+            val maxDemotedVisibleLanes = 2
             val demotedIntervals = Array(maxDemotedVisibleLanes) { mutableListOf<Pair<Float, Float>>() }
             val demotedLanes = IntArray(m)
             val overflowFolded = BooleanArray(m)
@@ -1547,7 +1999,7 @@ object StarBridgeGeometry {
                 var lane = -1
                 for (l in 0 until maxDemotedVisibleLanes) {
                     val hits = demotedIntervals[l].any { (s, e) ->
-                        s < tb.ex + 6f * safeDensity && tb.sx < e + 6f * safeDensity
+                        s < tb.ex - 1f && tb.sx < e - 1f
                     }
                     if (!hits) {
                         lane = l
@@ -1561,32 +2013,6 @@ object StarBridgeGeometry {
                     demotedLanes[idx] = 0
                     overflowFolded[idx] = true
                 }
-            }
-
-            // Compute organic smoothMax tangent lamination ONLY for surviving sky arches!
-            val skyRawCurves = skyIndices.map { idx ->
-                val tb = resolved[idx]
-                RawSkyCurve(tb.sx, tb.ex, tb.sy, tb.ey, crowns[idx])
-            }
-            val obsZones = intermediateNodes.map { obs ->
-                val targetY = if (side == BridgeSide.UPPER) obs.y - obs.halfH - nodeClearPad else obs.y + obs.halfH + nodeClearPad
-                NodeClearanceZone(
-                    axisPos = obs.x,
-                    halfAxis = obs.halfW,
-                    minClearAltitude = sideSign * (targetY - centerYPx)
-                )
-            }
-            val coupledProfiles = solveCoupledSkyProfiles(
-                curves = skyRawCurves,
-                sideSign = sideSign,
-                centerCoord = centerYPx,
-                maxSkyAltitudePx = spineMaxExcursionPx + safeMaxArch,
-                clearanceZones = obsZones,
-                safeDensity = safeDensity
-            )
-            val coupledByIdx = HashMap<Int, CoupledProfileResult>(skyIndices.size)
-            skyIndices.forEachIndexed { posInSky, origIdx ->
-                coupledByIdx[origIdx] = coupledProfiles[posInSky]
             }
 
             for (i in resolved.indices) {
@@ -1609,7 +2035,7 @@ object StarBridgeGeometry {
                     demotionScore = finalDecisionScore[i],
                     coupledStarYs = coupled?.samples,
                     hasCoupledRibbon = coupled?.hasCoupledRibbon == true,
-                    isOverflowFolded = overflowFolded[i] || tb.arc.isOverflowFolded
+                    isOverflowFolded = overflowFolded[i]
                 )
             }
         }
@@ -1714,12 +2140,13 @@ object StarBridgeGeometry {
             for (obs in intermediateNodes) {
                 if (obs.y > sy + sampleMargin && obs.y < ey - sampleMargin) {
                     val env = evalRainbowArchEnvelope(obs.y, sy, ey)
-                    if (env > 0.28f) {
+                    if (env > 0.16f) {
                         val tObs = ((obs.y - sy) / span).coerceIn(0f, 1f)
                         val anchorBlendX = sx + (ex - sx) * tObs
                         val targetX = obs.x - obs.halfW - nodeClearPad
                         val neededCrownX = anchorBlendX + (targetX - anchorBlendX) / env
-                        val neededW = (spineCenterXPx - neededCrownX) - spineMaxExcursionPx
+                        val neededW = ((spineCenterXPx - neededCrownX) - spineMaxExcursionPx)
+                            .coerceAtMost(safeMaxArch)
                         if (neededW > minNodeFloor) minNodeFloor = neededW
                         if (width < neededW) width = neededW
                     }
@@ -1772,48 +2199,18 @@ object StarBridgeGeometry {
             }
             finalWidths[i] = finalW.coerceIn(minFinalFloor, safeMaxArch)
         }
+        val initialWidths = finalWidths.copyOf()
 
         val crowns = FloatArray(resolved.size) { i -> spineCenterXPx - spineMaxExcursionPx - finalWidths[i] }
 
-        // --- Vertical Sky-Bridge Conflict Demotion Decision Algorithm ---
+        // --- Stage 1: Pure Topological Interleaving Elimination ---
         val m = resolved.size
         val conflictAdj = Array(m) { HashSet<Int>() }
-        fun evalSkyX(idx: Int, y: Float): Float {
-            val b = resolved[idx]
-            val t = ((y - b.sy) / (b.ey - b.sy).coerceAtLeast(1f)).coerceIn(0f, 1f)
-            val anchorX = b.sx + (b.ex - b.sx) * t
-            return anchorX + (crowns[idx] - anchorX) * evalRainbowArchEnvelope(y, b.sy, b.ey)
-        }
         for (i in 0 until m) {
             val a = resolved[i]
             for (j in i + 1 until m) {
                 val b = resolved[j]
-                val o0 = max(a.sy, b.sy) + sampleMargin
-                val o1 = min(a.ey, b.ey) - sampleMargin
-                if (o1 <= o0) continue
-                var conflicts = strictlyInterleaves(a.sy, a.ey, b.sy, b.ey)
-                if (!conflicts) {
-                    var prevDiff: Float? = null
-                    val samples = 16
-                    for (s in 0..samples) {
-                        val ty = o0 + (o1 - o0) * (s.toFloat() / samples)
-                        val diff = evalSkyX(i, ty) - evalSkyX(j, ty)
-                        val envA = evalRainbowArchEnvelope(ty, a.sy, a.ey)
-                        val envB = evalRainbowArchEnvelope(ty, b.sy, b.ey)
-                        val sharedEndProximity = min(envA, envB).coerceIn(0f, 1f)
-                        val reqCollapse = minSkyCollapsePx * sharedEndProximity
-                        if (prevDiff != null && prevDiff * diff < 0f) {
-                            conflicts = true
-                            break
-                        }
-                        if (sharedEndProximity > 0.28f && abs(diff) < reqCollapse) {
-                            conflicts = true
-                            break
-                        }
-                        if (abs(diff) > 0.35f) prevDiff = diff
-                    }
-                }
-                if (conflicts) {
+                if (strictlyInterleaves(a.sy, a.ey, b.sy, b.ey)) {
                     conflictAdj[i].add(j)
                     conflictAdj[j].add(i)
                 }
@@ -1864,7 +2261,7 @@ object StarBridgeGeometry {
             finalDecisionScore[bestIdx] = bestScore
         }
 
-        // --- Vertical Step 2B: HARD MAX-2 INNER CONTAINED LAYERS RULE + Keep Topmost & Bottommost ---
+        // --- Stage 2: HARD MAX-2 INNER CONTAINED LAYERS RULE + Keep Topmost & Bottommost ---
         fun isVInnerOf(innerIdx: Int, outerIdx: Int): Boolean {
             if (innerIdx == outerIdx) return false
             val inner = resolved[innerIdx]
@@ -1873,7 +2270,11 @@ object StarBridgeGeometry {
             val inSpan = inner.ey - inner.sy
             val outSpan = outer.ey - outer.sy
             if (inSpan < outSpan - ENDPOINT_EPS) return true
-            return inSpan <= outSpan + ENDPOINT_EPS && finalWidths[innerIdx] < finalWidths[outerIdx] - 0.1f
+            if (inSpan <= outSpan + ENDPOINT_EPS) {
+                return baseScores[innerIdx] > baseScores[outerIdx] + 0.01f ||
+                    (abs(baseScores[innerIdx] - baseScores[outerIdx]) <= 0.01f && innerIdx < outerIdx)
+            }
+            return false
         }
 
         while (true) {
@@ -1891,38 +2292,50 @@ object StarBridgeGeometry {
             }
             if (violatingOuter < 0) break
 
-            val minInnerW = violatingInners.minOf { finalWidths[it] }
-            val bottommostGroup = violatingInners.filter { finalWidths[it] <= minInnerW + 3f * safeDensity }
-            val protectedBottomIdx = bottommostGroup.minByOrNull { baseScores[it] } ?: -1
+            val leafInners = violatingInners.filter { cIdx ->
+                violatingInners.none { other -> other != cIdx && isVInnerOf(other, cIdx) }
+            }
+            val nonLeafInners = violatingInners.filter { it !in leafInners }
+            val protectedBottomIdx = leafInners.minByOrNull { baseScores[it] } ?: -1
+            val highestNonLeafIdx = nonLeafInners.maxByOrNull { cIdx ->
+                violatingInners.count { other -> isVInnerOf(other, cIdx) }
+            } ?: -1
 
             var bestDemoteIdx = -1
+            var bestDemoteClass = -1
             var bestDemoteScore = Float.NEGATIVE_INFINITY
             for (cIdx in violatingInners) {
                 if (focusedTaskId != null && resolved[cIdx].arc.taskId == focusedTaskId) continue
-                val isBottommost = cIdx in bottommostGroup
-                val layerBias = when {
-                    !isBottommost -> 210f
-                    cIdx == protectedBottomIdx -> -180f
-                    else -> 40f
+                val isLeaf = cIdx in leafInners
+                val demoteClass = when {
+                    !isLeaf && nonLeafInners.size >= 2 && cIdx != highestNonLeafIdx -> 3
+                    !isLeaf -> 2
+                    cIdx == protectedBottomIdx -> 0
+                    else -> 1
                 }
-                val score = baseScores[cIdx] + layerBias
-                if (score > bestDemoteScore + 0.01f ||
-                    (abs(score - bestDemoteScore) <= 0.01f && bestDemoteIdx >= 0 &&
-                        (resolved[cIdx].ey - resolved[cIdx].sy) < (resolved[bestDemoteIdx].ey - resolved[bestDemoteIdx].sy))
-                ) {
+                val score = baseScores[cIdx]
+                val betterClass = demoteClass > bestDemoteClass
+                val sameClassBetterScore = demoteClass == bestDemoteClass && (
+                    score > bestDemoteScore + 0.01f ||
+                        (abs(score - bestDemoteScore) <= 0.01f && bestDemoteIdx >= 0 &&
+                            (resolved[cIdx].ey - resolved[cIdx].sy) < (resolved[bestDemoteIdx].ey - resolved[bestDemoteIdx].sy))
+                    )
+                if (betterClass || sameClassBetterScore) {
+                    bestDemoteClass = demoteClass
                     bestDemoteScore = score
                     bestDemoteIdx = cIdx
                 }
             }
             if (bestDemoteIdx < 0) break
             demoted[bestDemoteIdx] = true
-            finalDecisionScore[bestDemoteIdx] = bestDemoteScore
+            finalDecisionScore[bestDemoteIdx] = bestDemoteScore + bestDemoteClass * 1000f
         }
 
         while (true) {
             val skyNow = (0 until m).filter { !demoted[it] }
             if (skyNow.size <= 3) break
             var worstIdx = -1
+            var worstClass = -1
             var worstScore = Float.NEGATIVE_INFINITY
             for (idx in skyNow) {
                 if (focusedTaskId != null && resolved[idx].arc.taskId == focusedTaskId) continue
@@ -1930,11 +2343,12 @@ object StarBridgeGeometry {
                 val midY = (tb.sy + tb.ey) * 0.5f
                 val stackAtMid = skyNow.filter { o -> resolved[o].sy < midY && resolved[o].ey > midY }
                 if (stackAtMid.size > 3) {
-                    val minW = stackAtMid.minOf { finalWidths[it] }
-                    val maxW = stackAtMid.maxOf { finalWidths[it] }
-                    val isMiddle = finalWidths[idx] > minW + 2f * safeDensity && finalWidths[idx] < maxW - 2f * safeDensity
-                    val sc = baseScores[idx] + (if (isMiddle) 200f else 0f)
-                    if (sc > worstScore) {
+                    val hasInner = stackAtMid.any { o -> o != idx && isVInnerOf(o, idx) }
+                    val hasOuter = stackAtMid.any { o -> o != idx && isVInnerOf(idx, o) }
+                    val sliceClass = if (hasInner && hasOuter) 1 else 0
+                    val sc = baseScores[idx]
+                    if (sliceClass > worstClass || (sliceClass == worstClass && sc > worstScore)) {
+                        worstClass = sliceClass
                         worstScore = sc
                         worstIdx = idx
                     }
@@ -1942,14 +2356,27 @@ object StarBridgeGeometry {
             }
             if (worstIdx < 0) break
             demoted[worstIdx] = true
-            finalDecisionScore[worstIdx] = worstScore
+            finalDecisionScore[worstIdx] = worstScore + worstClass * 1000f
         }
 
-        // --- Vertical Step 2C: Re-pack surviving sky arches into clean generous tiers (0..2) ---
+        // --- Stage 3 & 4: Spacious Tier Re-Pack (0..2) + Fixed-Order C2 Lamination + Capsule Clearance ---
         val vSkyIndices = (0 until m).filter { !demoted[it] }.toMutableList()
         val finalVTiers = IntArray(m) { resolved[it].tier }
+        var vCoupledByIdx = HashMap<Int, CoupledProfileResult>()
+        val vObsZones = intermediateNodes.map { obs ->
+            val targetX = obs.x - obs.halfW - nodeClearPad
+            NodeClearanceZone(
+                axisPos = obs.y,
+                halfAxis = obs.halfH,
+                minClearAltitude = spineCenterXPx - targetX
+            )
+        }
+
         for (repackPass in 0..2) {
-            if (vSkyIndices.isEmpty()) break
+            if (vSkyIndices.isEmpty()) {
+                vCoupledByIdx = HashMap()
+                break
+            }
             val packedWidths = HashMap<Int, Float>(vSkyIndices.size)
             val packedTiers = HashMap<Int, Int>(vSkyIndices.size)
             val rawRepacked = HashMap<Int, Float>(vSkyIndices.size)
@@ -1973,7 +2400,7 @@ object StarBridgeGeometry {
                     val inner = resolved[prevIdx]
                     if (!(inner.sy < tb.ey - ENDPOINT_EPS && tb.sy < inner.ey - ENDPOINT_EPS)) continue
                     val prevW = rawRepacked[prevIdx] ?: continue
-                    var req = prevW + minTierGapPx * 0.90f
+                    var req = prevW + minTierGapPx * 0.92f
                     if (inner.sy >= tb.sy - ENDPOINT_EPS && inner.ey <= tb.ey + ENDPOINT_EPS) {
                         val innerSpan = (inner.ey - inner.sy).coerceAtLeast(1f)
                         val nestedPad = minTierGapPx * 0.44f
@@ -2008,11 +2435,43 @@ object StarBridgeGeometry {
                     val need = (packedWidths[prevIdx] ?: 0f) + minGap
                     if (need > fw) fw = min(need, maxAllowed)
                 }
+                for (j in 0 until m) {
+                    if (demoted[j] && isVInnerOf(j, idx)) {
+                        val needDem = initialWidths[j] + 5f * safeDensity
+                        if (needDem > fw) fw = min(needDem, maxAllowed)
+                    }
+                }
                 val clampedW = fw.coerceIn(minFinalFloor, safeMaxArch)
                 packedWidths[idx] = clampedW
                 finalWidths[idx] = clampedW
                 crowns[idx] = spineCenterXPx - spineMaxExcursionPx - clampedW
                 finalVTiers[idx] = tNew
+            }
+
+            val vSkyRawCurves = vSkyIndices.map { idx ->
+                val tb = resolved[idx]
+                RawSkyCurve(tb.sy, tb.ey, tb.sx, tb.ex, crowns[idx], finalVTiers[idx])
+            }
+            val vCoupledProfiles = solveCoupledSkyProfiles(
+                curves = vSkyRawCurves,
+                sideSign = -1f,
+                centerCoord = spineCenterXPx,
+                maxSkyAltitudePx = spineMaxExcursionPx + safeMaxArch,
+                clearanceZones = vObsZones,
+                safeDensity = safeDensity
+            )
+            vCoupledByIdx = HashMap(vSkyIndices.size)
+            vSkyIndices.forEachIndexed { posInSky, origIdx ->
+                vCoupledByIdx[origIdx] = vCoupledProfiles[posInSky]
+            }
+
+            fun evalFinalVSkyX(idx: Int, y: Float): Float {
+                val b = resolved[idx]
+                val t = ((y - b.sy) / (b.ey - b.sy).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                val samples = vCoupledByIdx[idx]?.samples
+                if (samples != null && samples.size >= 2) return sampleUniformProfile(samples, t)
+                val anchorX = b.sx + (b.ex - b.sx) * t
+                return anchorX + (crowns[idx] - anchorX) * evalRainbowArchEnvelope(y, b.sy, b.ey)
             }
 
             var crossedDemote = -1
@@ -2028,10 +2487,17 @@ object StarBridgeGeometry {
                     if (o1 <= o0) continue
                     var prevD: Float? = null
                     var hits = false
-                    for (s in 0..14) {
-                        val ty = o0 + (o1 - o0) * (s / 14f)
-                        val diff = evalSkyX(i, ty) - evalSkyX(j, ty)
+                    for (s in 0..24) {
+                        val ty = o0 + (o1 - o0) * (s / 24f)
+                        val diff = evalFinalVSkyX(i, ty) - evalFinalVSkyX(j, ty)
+                        val envA = evalRainbowArchEnvelope(ty, a.sy, a.ey)
+                        val envB = evalRainbowArchEnvelope(ty, b.sy, b.ey)
+                        val endProx = min(envA, envB).coerceIn(0f, 1f)
                         if (prevD != null && prevD * diff < 0f) {
+                            hits = true
+                            break
+                        }
+                        if (endProx > 0.30f && abs(diff) < minSkyCollapsePx * endProx) {
                             hits = true
                             break
                         }
@@ -2052,11 +2518,11 @@ object StarBridgeGeometry {
             vSkyIndices.remove(crossedDemote)
         }
 
-        // --- Vertical Step 2D: Priority 3-Lane Cap + Quiet Spine Folding for demoted track bridges ---
+        // --- Stage 5: Calm 2-Lane Cap + Quiet Spine Folding for demoted vertical tracks ---
         val demotedIndices = (0 until m).filter { demoted[it] }.sortedWith(
             compareBy<Int>({ baseScores[it] }, { resolved[it].sy }, { resolved[it].arc.taskId })
         )
-        val maxDemotedVisibleLanes = 3
+        val maxDemotedVisibleLanes = 2
         val demotedIntervals = Array(maxDemotedVisibleLanes) { mutableListOf<Pair<Float, Float>>() }
         val demotedLanes = IntArray(m)
         val overflowFolded = BooleanArray(m)
@@ -2065,7 +2531,7 @@ object StarBridgeGeometry {
             var lane = -1
             for (l in 0 until maxDemotedVisibleLanes) {
                 val hits = demotedIntervals[l].any { (s, e) ->
-                    s < tb.ey + 6f * safeDensity && tb.sy < e + 6f * safeDensity
+                    s < tb.ey - 1f && tb.sy < e - 1f
                 }
                 if (!hits) {
                     lane = l
@@ -2079,31 +2545,6 @@ object StarBridgeGeometry {
                 demotedLanes[idx] = 0
                 overflowFolded[idx] = true
             }
-        }
-
-        val vSkyRawCurves = vSkyIndices.map { idx ->
-            val tb = resolved[idx]
-            RawSkyCurve(tb.sy, tb.ey, tb.sx, tb.ex, crowns[idx])
-        }
-        val vObsZones = intermediateNodes.map { obs ->
-            val targetX = obs.x - obs.halfW - nodeClearPad
-            NodeClearanceZone(
-                axisPos = obs.y,
-                halfAxis = obs.halfH,
-                minClearAltitude = spineCenterXPx - targetX
-            )
-        }
-        val vCoupledProfiles = solveCoupledSkyProfiles(
-            curves = vSkyRawCurves,
-            sideSign = -1f,
-            centerCoord = spineCenterXPx,
-            maxSkyAltitudePx = spineMaxExcursionPx + safeMaxArch,
-            clearanceZones = vObsZones,
-            safeDensity = safeDensity
-        )
-        val vCoupledByIdx = HashMap<Int, CoupledProfileResult>(vSkyIndices.size)
-        vSkyIndices.forEachIndexed { posInSky, origIdx ->
-            vCoupledByIdx[origIdx] = vCoupledProfiles[posInSky]
         }
 
         return resolved.mapIndexed { idx, tb ->
@@ -2124,7 +2565,7 @@ object StarBridgeGeometry {
                 demotionScore = finalDecisionScore[idx],
                 coupledStarXs = coupled?.samples,
                 hasCoupledRibbon = coupled?.hasCoupledRibbon == true,
-                isOverflowFolded = overflowFolded[idx] || tb.arc.isOverflowFolded
+                isOverflowFolded = overflowFolded[idx]
             )
         }.sortedWith(
             compareBy<ResolvedVerticalBridge>(
@@ -2194,13 +2635,16 @@ object StarBridgeGeometry {
         fadeTipPx: Float,
         nodeObstacles: List<NodeObstacle>,
         evalWaveY: (Float) -> Float,
-        densityScale: Float = 1f
+        densityScale: Float = 1f,
+        alternateStartPoints: Map<Long, GeoPoint> = emptyMap(),
+        alternateEndPoints: Map<Long, GeoPoint> = emptyMap()
     ): List<ResolvedHorizontalPortal> {
         if (longArcs.isEmpty()) return emptyList()
         val safeDensity = densityScale.coerceAtLeast(0.75f)
         val minGapFloor = 36f * safeDensity
         val minSpanPx = 24f * safeDensity
-        val nodeStartClear = 15f * safeDensity
+        val waveStartClear = 12f * safeDensity
+        val sharedPinClear = 4f * safeDensity
         val poleDeltaEps = 3f * safeDensity
         val nodePadX = 6f * safeDensity
         val nodePadY = 8f * safeDensity
@@ -2213,6 +2657,14 @@ object StarBridgeGeometry {
             val laneY: Float,
             val tailLen: Float,
             val isStart: Boolean
+        )
+
+        data class PortalPick(
+            val laneY: Float,
+            val tailLen: Float,
+            val fadeTip: Float,
+            val totalCrossings: Int,
+            val penalty: Float
         )
 
         val placed = mutableListOf<PlacedSegment>()
@@ -2233,50 +2685,80 @@ object StarBridgeGeometry {
             maxTailLen: Float,
             minAllowedTail: Float,
             isStart: Boolean,
-            preferUpper: Boolean
-        ): Pair<Float, Float> {
-            val tailFactors = listOf(1.0f, 0.74f, 0.50f)
+            preferUpper: Boolean,
+            strictSideBias: Boolean
+        ): PortalPick {
+            val tailFactors = listOf(1.0f, 0.82f, 0.66f, 0.50f, 0.36f)
             val anchorWaveY = evalWaveY(anchorX)
             val anchorSideDelta = anchorY - anchorWaveY
             var bestLaneY = (anchorY + (if (preferUpper) -waveClearPx else waveClearPx)).coerceIn(upperSafeTopY, lowerSafeBottomY)
             var bestTail = maxTailLen
+            var bestFade = fadeTipPx
+            var bestCrossings = Int.MAX_VALUE
             var bestPenalty = Float.POSITIVE_INFINITY
 
             for (tFactor in tailFactors) {
                 val candTail = (maxTailLen * tFactor).coerceAtLeast(minAllowedTail)
-                val x0 = if (isStart) anchorX else anchorX - candTail - fadeTipPx
-                val x1 = if (isStart) anchorX + candTail + fadeTipPx else anchorX
+                val candFade = (fadeTipPx * (candTail / maxTailLen.coerceAtLeast(1f)).coerceIn(0.45f, 1.0f))
+                    .coerceAtLeast(min(fadeTipPx, 4.5f * safeDensity))
+                val x0 = if (isStart) anchorX else anchorX - candTail - candFade
+                val x1 = if (isStart) anchorX + candTail + candFade else anchorX
 
                 var waveMinY = anchorWaveY
                 var waveMaxY = anchorWaveY
-                for (s in 0..10) {
-                    val tx = x0 + (x1 - x0) * (s / 10f)
+                for (s in 0..12) {
+                    val tx = x0 + (x1 - x0) * (s / 12f)
                     val wy = evalWaveY(tx)
                     if (wy < waveMinY) waveMinY = wy
                     if (wy > waveMaxY) waveMaxY = wy
                 }
 
-                val upperLow = min(waveMinY - waveClearPx * 0.85f, anchorY - waveClearPx * 0.50f)
-                    .coerceIn(upperSafeTopY, lowerSafeBottomY)
-                val lowerHigh = max(waveMaxY + waveClearPx * 0.85f, anchorY + waveClearPx * 0.50f)
-                    .coerceIn(upperSafeTopY, lowerSafeBottomY)
-                val stepsPerSide = 9
-                // Compact graceful rise cap measured from the spine (<= 30dp from anchorWaveY):
-                // avoids slicing bridges WITHOUT plunging deep into cards even from a twin capsule pole!
-                val gracefulCap = min(30f * safeDensity, max(waveClearPx * 1.55f, candTail * 0.68f))
-                val upperTopBound = max(upperSafeTopY, min(anchorWaveY - gracefulCap, upperLow))
-                val lowerBotBound = min(lowerSafeBottomY, max(anchorWaveY + gracefulCap, lowerHigh))
+                // Unlock tight inner spine-to-bridge pocket (5.5dp clear of spine!) + sleek compact zone (<= 30dp)
+                // + outer bridge-vaulting pocket (30..54dp) so portals NEVER slice across passing bridges!
+                val tightSpineClear = max(5.5f * safeDensity, waveClearPx * 0.45f)
+                val upperInnerFloor = if (anchorSideDelta < -poleDeltaEps) {
+                    min(waveMinY - tightSpineClear, anchorY + 2.5f * safeDensity)
+                } else {
+                    min(waveMinY - tightSpineClear, anchorY - waveClearPx * 0.42f)
+                }.coerceIn(upperSafeTopY, lowerSafeBottomY)
 
-                val upperCandidates = buildList(stepsPerSide + 1) {
-                    for (i in 0..stepsPerSide) {
-                        val f = i.toFloat() / stepsPerSide
-                        add(upperLow + (upperTopBound - upperLow) * f)
+                val lowerInnerFloor = if (anchorSideDelta > poleDeltaEps) {
+                    max(waveMaxY + tightSpineClear, anchorY - 2.5f * safeDensity)
+                } else {
+                    max(waveMaxY + tightSpineClear, anchorY + waveClearPx * 0.42f)
+                }.coerceIn(upperSafeTopY, lowerSafeBottomY)
+
+                val compactCap = min(30f * safeDensity, max(waveClearPx * 1.65f, candTail * 0.72f))
+                val vaultCap = 54f * safeDensity
+                val upperCompactTop = max(upperSafeTopY, min(anchorWaveY - compactCap, upperInnerFloor))
+                val upperVaultTop = max(upperSafeTopY, min(anchorWaveY - vaultCap, upperCompactTop))
+                val lowerCompactBot = min(lowerSafeBottomY, max(anchorWaveY + compactCap, lowerInnerFloor))
+                val lowerVaultBot = min(lowerSafeBottomY, max(anchorWaveY + vaultCap, lowerCompactBot))
+
+                val compactSteps = 12
+                val vaultSteps = 5
+                val upperCandidates = buildList(compactSteps + vaultSteps + 2) {
+                    for (i in 0..compactSteps) {
+                        val f = i.toFloat() / compactSteps
+                        add(upperInnerFloor + (upperCompactTop - upperInnerFloor) * f)
+                    }
+                    if (upperVaultTop < upperCompactTop - 1f * safeDensity) {
+                        for (i in 1..vaultSteps) {
+                            val f = i.toFloat() / vaultSteps
+                            add(upperCompactTop + (upperVaultTop - upperCompactTop) * f)
+                        }
                     }
                 }
-                val lowerCandidates = buildList(stepsPerSide + 1) {
-                    for (i in 0..stepsPerSide) {
-                        val f = i.toFloat() / stepsPerSide
-                        add(lowerHigh + (lowerBotBound - lowerHigh) * f)
+                val lowerCandidates = buildList(compactSteps + vaultSteps + 2) {
+                    for (i in 0..compactSteps) {
+                        val f = i.toFloat() / compactSteps
+                        add(lowerInnerFloor + (lowerCompactBot - lowerInnerFloor) * f)
+                    }
+                    if (lowerVaultBot > lowerCompactBot + 1f * safeDensity) {
+                        for (i in 1..vaultSteps) {
+                            val f = i.toFloat() / vaultSteps
+                            add(lowerCompactBot + (lowerVaultBot - lowerCompactBot) * f)
+                        }
                     }
                 }
                 val candidates = if (preferUpper) upperCandidates + lowerCandidates else lowerCandidates + upperCandidates
@@ -2292,20 +2774,20 @@ object StarBridgeGeometry {
                         waveCrossings += 4
                     }
                     var prevWaveDiff: Float? = if (abs(anchorSideDelta) > 2f * safeDensity) anchorSideDelta else null
-                    for (s in 1..14) {
-                        val tx = x0 + (x1 - x0) * (s / 14f)
-                        if (abs(tx - anchorX) < nodeStartClear) continue
+                    for (s in 1..18) {
+                        val tx = x0 + (x1 - x0) * (s / 18f)
+                        if (abs(tx - anchorX) < waveStartClear) continue
                         val py = evalQuarterArchPortalY(tx, anchorX, anchorY, candY, candTail, isStart)
                         val diff = py - evalWaveY(tx)
                         if (prevWaveDiff != null && prevWaveDiff * diff < 0f) {
                             waveCrossings++
-                        } else if (abs(diff) < waveClearPx * 0.55f) {
+                        } else if (abs(diff) < waveClearPx * 0.50f) {
                             waveProxHits++
                         }
-                        prevWaveDiff = diff
+                        if (abs(diff) > 0.35f) prevWaveDiff = diff
                     }
 
-                    // 2. STRONG anti-crossing check against ALL visible regular Star Bridges!
+                    // 2. STRICT zero-blind-spot anti-crossing check against ALL visible regular Star Bridges!
                     var bridgeCrossings = 0
                     var bridgeProxHits = 0
                     val candMinY = min(anchorY, candY) - bridgeAvoidPx
@@ -2316,26 +2798,30 @@ object StarBridgeGeometry {
                         if (!reg.isDemotedToTrack && horizonArchFactor > 0.99f && (candMaxY < reg.minY || candMinY > reg.maxY)) continue
                         val o0 = max(x0, reg.sx)
                         val o1 = min(x1, reg.ex)
+                        val sharesAnchorPin = (abs(reg.sx - anchorX) < 3f * safeDensity && abs(reg.sy - anchorY) < 4f * safeDensity) ||
+                            (abs(reg.ex - anchorX) < 3f * safeDensity && abs(reg.ey - anchorY) < 4f * safeDensity)
+                        val pinSkip = if (sharesAnchorPin) sharedPinClear else 0f
                         var prevClearDiff: Float? = null
                         var crossed = false
                         var tooClose = false
-                        for (s in 0..14) {
-                            val tx = o0 + (o1 - o0) * (s / 14f)
+                        val samples = 24
+                        for (s in 0..samples) {
+                            val tx = o0 + (o1 - o0) * (s.toFloat() / samples)
+                            if (pinSkip > 0f && abs(tx - anchorX) < pinSkip) continue
                             val py = evalQuarterArchPortalY(tx, anchorX, anchorY, candY, candTail, isStart)
                             val ry = evalHorizontalBridgeY(reg, tx, horizonArchFactor, regularLaneStepPx, evalWaveY)
-                            val nearOwnAnchor = abs(tx - anchorX) < nodeStartClear && abs(ry - anchorY) < nodeStartClear
                             val diff = py - ry
-                            if (!nearOwnAnchor) {
-                                if (prevClearDiff != null && prevClearDiff * diff < 0f) {
-                                    crossed = true
-                                    break
-                                }
-                                if (abs(diff) < bridgeAvoidPx) {
+                            if (prevClearDiff != null && prevClearDiff * diff < 0f) {
+                                crossed = true
+                                break
+                            }
+                            if (abs(diff) < bridgeAvoidPx) {
+                                if (!sharesAnchorPin || abs(tx - anchorX) >= waveStartClear) {
                                     tooClose = true
                                 }
-                                if (abs(diff) > 0.5f) {
-                                    prevClearDiff = diff
-                                }
+                            }
+                            if (abs(diff) > 0.4f) {
+                                prevClearDiff = diff
                             }
                         }
                         if (crossed) bridgeCrossings++ else if (tooClose) bridgeProxHits++
@@ -2353,23 +2839,22 @@ object StarBridgeGeometry {
                         var tooClose = false
                         val sameAnchor = abs(anchorX - other.anchorX) < 3f * safeDensity &&
                             abs(anchorY - other.anchorY) < 3f * safeDensity
-                        for (s in 0..12) {
-                            val tx = o0 + (o1 - o0) * (s / 12f)
+                        val pinSkip = if (sameAnchor) sharedPinClear else 0f
+                        for (s in 0..16) {
+                            val tx = o0 + (o1 - o0) * (s / 16f)
+                            if (pinSkip > 0f && abs(tx - anchorX) < pinSkip) continue
                             val py1 = evalQuarterArchPortalY(tx, anchorX, anchorY, candY, candTail, isStart)
                             val py2 = evalQuarterArchPortalY(tx, other.anchorX, other.anchorY, other.laneY, other.tailLen, other.isStart)
-                            val nearSameAnchor = sameAnchor && abs(tx - anchorX) < nodeStartClear
                             val diff = py1 - py2
-                            if (!nearSameAnchor) {
-                                if (prevClearDiff != null && prevClearDiff * diff < 0f) {
-                                    crossed = true
-                                    break
-                                }
-                                if (abs(diff) < bridgeAvoidPx) {
-                                    tooClose = true
-                                }
-                                if (abs(diff) > 0.5f) {
-                                    prevClearDiff = diff
-                                }
+                            if (prevClearDiff != null && prevClearDiff * diff < 0f) {
+                                crossed = true
+                                break
+                            }
+                            if (abs(diff) < bridgeAvoidPx && (!sameAnchor || abs(tx - anchorX) >= waveStartClear)) {
+                                tooClose = true
+                            }
+                            if (abs(diff) > 0.4f) {
+                                prevClearDiff = diff
                             }
                         }
                         if (crossed) portalCrossings++ else if (tooClose) portalProxHits++
@@ -2384,17 +2869,23 @@ object StarBridgeGeometry {
                         if (abs(py - obs.y) < obs.halfH + nodePadY) nodeHits++
                     }
 
+                    val riseFromSpineDp = abs(candY - anchorWaveY) / safeDensity
                     val jumpHeightDp = abs(candY - anchorY) / safeDensity
-                    val sidePenalty = if (isPreferredHalf) 0f else 18_000f
-                    val tailShrinkPenalty = (1f - tFactor) * 22f
-                    val penalty = waveCrossings * 500_000f +
-                        portalCrossings * 300_000f +
-                        bridgeCrossings * 140_000f +
-                        nodeHits * 60_000f +
-                        waveProxHits * 25_000f +
+                    val vaultExcessPenalty = if (riseFromSpineDp > 30.5f) {
+                        35_000f + (riseFromSpineDp - 30.5f) * 200f
+                    } else 0f
+                    val sidePenalty = if (isPreferredHalf) 0f else if (strictSideBias) 18_000f else 450f
+                    val tailShrinkPenalty = (1f - tFactor) * 42f
+                    val totalCrossings = waveCrossings + portalCrossings + bridgeCrossings
+                    val penalty = waveCrossings * 600_000f +
+                        portalCrossings * 340_000f +
+                        bridgeCrossings * 240_000f +
+                        nodeHits * 80_000f +
+                        waveProxHits * 20_000f +
                         sidePenalty +
                         portalProxHits * 15_000f +
-                        bridgeProxHits * 10_000f +
+                        bridgeProxHits * 11_000f +
+                        vaultExcessPenalty +
                         tailShrinkPenalty +
                         jumpHeightDp * 0.8f
 
@@ -2402,19 +2893,22 @@ object StarBridgeGeometry {
                         bestPenalty = penalty
                         bestLaneY = candY
                         bestTail = candTail
+                        bestFade = candFade
+                        bestCrossings = totalCrossings
                     }
                 }
             }
-            return bestLaneY to bestTail
+            return PortalPick(bestLaneY, bestTail, bestFade, bestCrossings, bestPenalty)
         }
 
         return longArcs.mapNotNull { arc ->
             val sp = startPoints[arc.taskId] ?: return@mapNotNull null
             val ep = endPoints[arc.taskId] ?: return@mapNotNull null
+            val swapped = sp.x > ep.x
             val sx = min(sp.x, ep.x)
             val ex = max(sp.x, ep.x)
-            val sy = if (sp.x <= ep.x) sp.y else ep.y
-            val ey = if (sp.x <= ep.x) ep.y else sp.y
+            var sy = if (!swapped) sp.y else ep.y
+            var ey = if (!swapped) ep.y else sp.y
             val spanW = ex - sx
             if (spanW < minSpanPx) return@mapNotNull null
 
@@ -2424,32 +2918,77 @@ object StarBridgeGeometry {
             val maxEndTail = baseTailLenPx
                 .coerceAtMost(min(spanW * 0.24f, prevGapBefore(ex) * 0.48f))
                 .coerceAtLeast(minTailLenPx.coerceAtMost(spanW * 0.28f))
-            val minAllowedTail = min(minTailLenPx * 0.72f, spanW * 0.20f).coerceAtLeast(14f * safeDensity)
+            val minAllowedTail = min(minTailLenPx * 0.48f, spanW * 0.16f).coerceAtLeast(13f * safeDensity)
 
-            val startAnchorSideDelta = sy - evalWaveY(sx)
-            val endAnchorSideDelta = ey - evalWaveY(ex)
-            val startPreferUpper = if (abs(startAnchorSideDelta) > poleDeltaEps) startAnchorSideDelta < 0f else true
-            val endPreferUpper = if (abs(endAnchorSideDelta) > poleDeltaEps) endAnchorSideDelta < 0f else true
+            fun solveEndWithFallback(
+                anchorX: Float,
+                primaryY: Float,
+                altY: Float?,
+                maxTail: Float,
+                isStart: Boolean,
+                wavePos: WavePosition
+            ): Pair<Float, PortalPick> {
+                val primaryDelta = primaryY - evalWaveY(anchorX)
+                val primaryHasPole = abs(primaryDelta) > poleDeltaEps
+                val primaryPreferUpper = when {
+                    primaryHasPole -> primaryDelta < 0f
+                    horizonArchFactor < 0.5f -> wavePos == WavePosition.PEAK
+                    else -> true
+                }
+                val primaryPick = pickZeroCrossingPortal(
+                    anchorX = anchorX,
+                    anchorY = primaryY,
+                    maxTailLen = maxTail,
+                    minAllowedTail = minAllowedTail.coerceAtMost(maxTail),
+                    isStart = isStart,
+                    preferUpper = primaryPreferUpper,
+                    strictSideBias = primaryHasPole || horizonArchFactor < 0.5f
+                )
+                // If this capsule pole is walled in with unavoidable crossings, test the capsule's opposite pole!
+                if (primaryPick.totalCrossings > 0 && altY != null && abs(altY - primaryY) > poleDeltaEps) {
+                    val altDelta = altY - evalWaveY(anchorX)
+                    val altHasPole = abs(altDelta) > poleDeltaEps
+                    val altPreferUpper = if (altHasPole) altDelta < 0f else !primaryPreferUpper
+                    val altPick = pickZeroCrossingPortal(
+                        anchorX = anchorX,
+                        anchorY = altY,
+                        maxTailLen = maxTail,
+                        minAllowedTail = minAllowedTail.coerceAtMost(maxTail),
+                        isStart = isStart,
+                        preferUpper = altPreferUpper,
+                        strictSideBias = altHasPole || horizonArchFactor < 0.5f
+                    )
+                    if (altPick.totalCrossings < primaryPick.totalCrossings) {
+                        return altY to altPick
+                    }
+                }
+                return primaryY to primaryPick
+            }
 
-            val (startLaneY, startTail) = pickZeroCrossingPortal(
+            val altStartPt = if (!swapped) alternateStartPoints[arc.taskId] else alternateEndPoints[arc.taskId]
+            val altEndPt = if (!swapped) alternateEndPoints[arc.taskId] else alternateStartPoints[arc.taskId]
+
+            val (resolvedSy, startPick) = solveEndWithFallback(
                 anchorX = sx,
-                anchorY = sy,
-                maxTailLen = maxStartTail,
-                minAllowedTail = minAllowedTail.coerceAtMost(maxStartTail),
+                primaryY = sy,
+                altY = altStartPt?.y,
+                maxTail = maxStartTail,
                 isStart = true,
-                preferUpper = startPreferUpper
+                wavePos = arc.startWavePosition
             )
-            placed.add(PlacedSegment(sx, sy, sx, sx + startTail + fadeTipPx, startLaneY, startTail, isStart = true))
+            sy = resolvedSy
+            placed.add(PlacedSegment(sx, sy, sx, sx + startPick.tailLen + startPick.fadeTip, startPick.laneY, startPick.tailLen, isStart = true))
 
-            val (endLaneY, endTail) = pickZeroCrossingPortal(
+            val (resolvedEy, endPick) = solveEndWithFallback(
                 anchorX = ex,
-                anchorY = ey,
-                maxTailLen = maxEndTail,
-                minAllowedTail = minAllowedTail.coerceAtMost(maxEndTail),
+                primaryY = ey,
+                altY = altEndPt?.y,
+                maxTail = maxEndTail,
                 isStart = false,
-                preferUpper = endPreferUpper
+                wavePos = arc.endWavePosition
             )
-            placed.add(PlacedSegment(ex, ey, ex - endTail - fadeTipPx, ex, endLaneY, endTail, isStart = false))
+            ey = resolvedEy
+            placed.add(PlacedSegment(ex, ey, ex - endPick.tailLen - endPick.fadeTip, ex, endPick.laneY, endPick.tailLen, isStart = false))
 
             ResolvedHorizontalPortal(
                 arc = arc,
@@ -2457,18 +2996,20 @@ object StarBridgeGeometry {
                 sy = sy,
                 ex = ex,
                 ey = ey,
-                startLaneY = startLaneY,
-                startTailLen = startTail,
-                endLaneY = endLaneY,
-                endTailLen = endTail,
+                startLaneY = startPick.laneY,
+                startTailLen = startPick.tailLen,
+                endLaneY = endPick.laneY,
+                endTailLen = endPick.tailLen,
                 fadeTipPx = fadeTipPx,
-                focusedLaneY = upperSafeTopY
+                focusedLaneY = upperSafeTopY,
+                startFadeTipPx = startPick.fadeTip,
+                endFadeTipPx = endPick.fadeTip
             )
         }
     }
 
     /**
-     * Solves zero-crossing vertical long-span quarter-arch portals across 18 fine-grained left-sky X lanes.
+     * Solves zero-crossing vertical long-span quarter-arch portals across fine-grained left-sky X lanes.
      */
     fun resolveVerticalLongPortals(
         longArcs: List<WaveSpanArcLayout>,
@@ -2492,7 +3033,8 @@ object StarBridgeGeometry {
         val safeDensity = densityScale.coerceAtLeast(0.75f)
         val minGapFloor = 36f * safeDensity
         val minSpanPx = 24f * safeDensity
-        val nodeStartClear = 15f * safeDensity
+        val waveStartClear = 12f * safeDensity
+        val sharedPinClear = 4f * safeDensity
         val nodePad = 6f * safeDensity
 
         data class PlacedVSeg(
@@ -2503,6 +3045,12 @@ object StarBridgeGeometry {
             val laneX: Float,
             val tailLen: Float,
             val isStart: Boolean
+        )
+
+        data class VPortalPick(
+            val laneX: Float,
+            val tailLen: Float,
+            val fadeTip: Float
         )
 
         val placed = mutableListOf<PlacedVSeg>()
@@ -2523,48 +3071,64 @@ object StarBridgeGeometry {
             maxTailLen: Float,
             minAllowedTail: Float,
             isStart: Boolean
-        ): Pair<Float, Float> {
-            val tailFactors = listOf(1.0f, 0.74f, 0.50f)
+        ): VPortalPick {
+            val tailFactors = listOf(1.0f, 0.82f, 0.66f, 0.50f, 0.36f)
             var bestX = (anchorX - waveClearPx).coerceAtLeast(safeLeftX)
             var bestTail = maxTailLen
+            var bestFade = fadeTipPx
             var bestPenalty = Float.POSITIVE_INFINITY
 
             for (tFactor in tailFactors) {
                 val candTail = (maxTailLen * tFactor).coerceAtLeast(minAllowedTail)
-                val y0 = if (isStart) anchorY else anchorY - candTail - fadeTipPx
-                val y1 = if (isStart) anchorY + candTail + fadeTipPx else anchorY
+                val candFade = (fadeTipPx * (candTail / maxTailLen.coerceAtLeast(1f)).coerceIn(0.45f, 1.0f))
+                    .coerceAtLeast(min(fadeTipPx, 4.5f * safeDensity))
+                val y0 = if (isStart) anchorY else anchorY - candTail - candFade
+                val y1 = if (isStart) anchorY + candTail + candFade else anchorY
 
                 val anchorWaveX = evalWaveX(anchorY)
                 var waveMinX = anchorWaveX
-                for (s in 0..10) {
-                    val ty = y0 + (y1 - y0) * (s / 10f)
+                for (s in 0..12) {
+                    val ty = y0 + (y1 - y0) * (s / 12f)
                     val wx = evalWaveX(ty)
                     if (wx < waveMinX) waveMinX = wx
                 }
-                val safeRight = min(waveMinX - waveClearPx * 0.85f, anchorX - waveClearPx * 0.50f)
+                val tightSpineClear = max(5.5f * safeDensity, waveClearPx * 0.45f)
+                val safeRight = min(waveMinX - tightSpineClear, anchorX - waveClearPx * 0.42f)
                     .coerceAtLeast(safeLeftX)
-                val gracefulCap = min(30f * safeDensity, max(waveClearPx * 1.55f, candTail * 0.68f))
-                val leftGracefulBound = max(safeLeftX, min(anchorWaveX - gracefulCap, safeRight))
-                val steps = 9
+                val compactCap = min(30f * safeDensity, max(waveClearPx * 1.65f, candTail * 0.72f))
+                val vaultCap = 54f * safeDensity
+                val leftCompactBound = max(safeLeftX, min(anchorWaveX - compactCap, safeRight))
+                val leftVaultBound = max(safeLeftX, min(anchorWaveX - vaultCap, leftCompactBound))
+                val compactSteps = 12
+                val vaultSteps = 5
+                val candXs = buildList(compactSteps + vaultSteps + 2) {
+                    for (i in 0..compactSteps) {
+                        val f = i.toFloat() / compactSteps
+                        add(safeRight + (leftCompactBound - safeRight) * f)
+                    }
+                    if (leftVaultBound < leftCompactBound - 1f * safeDensity) {
+                        for (i in 1..vaultSteps) {
+                            val f = i.toFloat() / vaultSteps
+                            add(leftCompactBound + (leftVaultBound - leftCompactBound) * f)
+                        }
+                    }
+                }
 
-                for (i in 0..steps) {
-                    val f = i.toFloat() / steps
-                    val candX = safeRight + (leftGracefulBound - safeRight) * f
-
+                for (candX in candXs) {
                     var waveCrossings = 0
                     var waveProxHits = 0
                     var prevWaveDiff: Float? = null
-                    for (s in 1..14) {
-                        val ty = y0 + (y1 - y0) * (s / 14f)
-                        if (abs(ty - anchorY) < nodeStartClear) continue
+                    for (s in 1..18) {
+                        val ty = y0 + (y1 - y0) * (s / 18f)
+                        if (abs(ty - anchorY) < waveStartClear) continue
                         val px = evalQuarterArchVerticalPortalX(ty, anchorY, anchorX, candX, candTail, isStart)
                         val diff = px - evalWaveX(ty)
                         if (prevWaveDiff != null && prevWaveDiff * diff < 0f) {
                             waveCrossings++
-                        } else if (abs(diff) < waveClearPx * 0.55f) {
+                        } else if (abs(diff) < waveClearPx * 0.50f) {
                             waveProxHits++
                         }
-                        prevWaveDiff = diff
+                        if (abs(diff) > 0.35f) prevWaveDiff = diff
                     }
 
                     var bridgeCrossings = 0
@@ -2577,26 +3141,28 @@ object StarBridgeGeometry {
                         if (!reg.isDemotedToTrack && horizonArchFactor > 0.99f && (candMaxX < reg.minX || candMinX > reg.maxX)) continue
                         val o0 = max(y0, reg.sy)
                         val o1 = min(y1, reg.ey)
+                        val sharesAnchorPin = (abs(reg.sy - anchorY) < 3f * safeDensity && abs(reg.sx - anchorX) < 4f * safeDensity) ||
+                            (abs(reg.ey - anchorY) < 3f * safeDensity && abs(reg.ex - anchorX) < 4f * safeDensity)
+                        val pinSkip = if (sharesAnchorPin) sharedPinClear else 0f
                         var prevClearDiff: Float? = null
                         var crossed = false
                         var tooClose = false
-                        for (s in 0..14) {
-                            val ty = o0 + (o1 - o0) * (s / 14f)
+                        val samples = 24
+                        for (s in 0..samples) {
+                            val ty = o0 + (o1 - o0) * (s.toFloat() / samples)
+                            if (pinSkip > 0f && abs(ty - anchorY) < pinSkip) continue
                             val px = evalQuarterArchVerticalPortalX(ty, anchorY, anchorX, candX, candTail, isStart)
                             val rx = evalVerticalBridgeX(reg, ty, horizonArchFactor, regularLaneStepPx, evalWaveX)
-                            val nearOwn = abs(ty - anchorY) < nodeStartClear && abs(rx - anchorX) < nodeStartClear
                             val diff = px - rx
-                            if (!nearOwn) {
-                                if (prevClearDiff != null && prevClearDiff * diff < 0f) {
-                                    crossed = true
-                                    break
-                                }
-                                if (abs(diff) < bridgeAvoidPx) {
-                                    tooClose = true
-                                }
-                                if (abs(diff) > 0.5f) {
-                                    prevClearDiff = diff
-                                }
+                            if (prevClearDiff != null && prevClearDiff * diff < 0f) {
+                                crossed = true
+                                break
+                            }
+                            if (abs(diff) < bridgeAvoidPx && (!sharesAnchorPin || abs(ty - anchorY) >= waveStartClear)) {
+                                tooClose = true
+                            }
+                            if (abs(diff) > 0.4f) {
+                                prevClearDiff = diff
                             }
                         }
                         if (crossed) bridgeCrossings++ else if (tooClose) bridgeProxHits++
@@ -2612,23 +3178,22 @@ object StarBridgeGeometry {
                         var crossed = false
                         var tooClose = false
                         val sameAnchor = abs(anchorY - other.anchorY) < 3f * safeDensity
-                        for (s in 0..12) {
-                            val ty = o0 + (o1 - o0) * (s / 12f)
+                        val pinSkip = if (sameAnchor) sharedPinClear else 0f
+                        for (s in 0..16) {
+                            val ty = o0 + (o1 - o0) * (s / 16f)
+                            if (pinSkip > 0f && abs(ty - anchorY) < pinSkip) continue
                             val px1 = evalQuarterArchVerticalPortalX(ty, anchorY, anchorX, candX, candTail, isStart)
                             val px2 = evalQuarterArchVerticalPortalX(ty, other.anchorY, other.anchorX, other.laneX, other.tailLen, other.isStart)
-                            val nearSame = sameAnchor && abs(ty - anchorY) < nodeStartClear
                             val diff = px1 - px2
-                            if (!nearSame) {
-                                if (prevClearDiff != null && prevClearDiff * diff < 0f) {
-                                    crossed = true
-                                    break
-                                }
-                                if (abs(diff) < bridgeAvoidPx) {
-                                    tooClose = true
-                                }
-                                if (abs(diff) > 0.5f) {
-                                    prevClearDiff = diff
-                                }
+                            if (prevClearDiff != null && prevClearDiff * diff < 0f) {
+                                crossed = true
+                                break
+                            }
+                            if (abs(diff) < bridgeAvoidPx && (!sameAnchor || abs(ty - anchorY) >= waveStartClear)) {
+                                tooClose = true
+                            }
+                            if (abs(diff) > 0.4f) {
+                                prevClearDiff = diff
                             }
                         }
                         if (crossed) portalCrossings++ else if (tooClose) portalProxHits++
@@ -2642,25 +3207,31 @@ object StarBridgeGeometry {
                         if (abs(px - obs.x) < obs.halfW + nodePad) nodeHits++
                     }
 
+                    val riseFromSpineDp = abs(candX - anchorWaveX) / safeDensity
+                    val vaultExcessPenalty = if (riseFromSpineDp > 30.5f) {
+                        35_000f + (riseFromSpineDp - 30.5f) * 200f
+                    } else 0f
                     val jumpWidthPx = abs(candX - anchorX)
-                    val penalty = waveCrossings * 500_000f +
-                        portalCrossings * 300_000f +
-                        bridgeCrossings * 140_000f +
-                        nodeHits * 60_000f +
-                        waveProxHits * 25_000f +
+                    val penalty = waveCrossings * 600_000f +
+                        portalCrossings * 340_000f +
+                        bridgeCrossings * 240_000f +
+                        nodeHits * 80_000f +
+                        waveProxHits * 20_000f +
                         portalProxHits * 15_000f +
-                        bridgeProxHits * 10_000f +
-                        (1f - tFactor) * 22f +
+                        bridgeProxHits * 11_000f +
+                        vaultExcessPenalty +
+                        (1f - tFactor) * 42f +
                         (jumpWidthPx / safeDensity) * 0.8f
 
                     if (penalty < bestPenalty) {
                         bestPenalty = penalty
                         bestX = candX
                         bestTail = candTail
+                        bestFade = candFade
                     }
                 }
             }
-            return bestX to bestTail
+            return VPortalPick(bestX, bestTail, bestFade)
         }
 
         return longArcs.mapNotNull { arc ->
@@ -2679,13 +3250,13 @@ object StarBridgeGeometry {
             val maxEndTail = baseTailLenPx
                 .coerceAtMost(min(spanH * 0.24f, prevGapBefore(ey) * 0.48f))
                 .coerceAtLeast(minTailLenPx.coerceAtMost(spanH * 0.28f))
-            val minAllowedTail = min(minTailLenPx * 0.72f, spanH * 0.20f).coerceAtLeast(14f * safeDensity)
+            val minAllowedTail = min(minTailLenPx * 0.48f, spanH * 0.16f).coerceAtLeast(13f * safeDensity)
 
-            val (startLaneX, startTail) = pickZeroCrossingVPortal(sy, sx, maxStartTail, minAllowedTail.coerceAtMost(maxStartTail), isStart = true)
-            placed.add(PlacedVSeg(sy, sx, sy, sy + startTail + fadeTipPx, startLaneX, startTail, isStart = true))
+            val startPick = pickZeroCrossingVPortal(sy, sx, maxStartTail, minAllowedTail.coerceAtMost(maxStartTail), isStart = true)
+            placed.add(PlacedVSeg(sy, sx, sy, sy + startPick.tailLen + startPick.fadeTip, startPick.laneX, startPick.tailLen, isStart = true))
 
-            val (endLaneX, endTail) = pickZeroCrossingVPortal(ey, ex, maxEndTail, minAllowedTail.coerceAtMost(maxEndTail), isStart = false)
-            placed.add(PlacedVSeg(ey, ex, ey - endTail - fadeTipPx, ey, endLaneX, endTail, isStart = false))
+            val endPick = pickZeroCrossingVPortal(ey, ex, maxEndTail, minAllowedTail.coerceAtMost(maxEndTail), isStart = false)
+            placed.add(PlacedVSeg(ey, ex, ey - endPick.tailLen - endPick.fadeTip, ey, endPick.laneX, endPick.tailLen, isStart = false))
 
             ResolvedVerticalPortal(
                 arc = arc,
@@ -2693,12 +3264,14 @@ object StarBridgeGeometry {
                 sx = sx,
                 ey = ey,
                 ex = ex,
-                startLaneX = startLaneX,
-                startTailLen = startTail,
-                endLaneX = endLaneX,
-                endTailLen = endTail,
+                startLaneX = startPick.laneX,
+                startTailLen = startPick.tailLen,
+                endLaneX = endPick.laneX,
+                endTailLen = endPick.tailLen,
                 fadeTipPx = fadeTipPx,
-                focusedLaneX = safeLeftX
+                focusedLaneX = safeLeftX,
+                startFadeTipPx = startPick.fadeTip,
+                endFadeTipPx = endPick.fadeTip
             )
         }
     }
@@ -2898,16 +3471,16 @@ object StarBridgeGeometry {
                 if (abs(t.beakX - t.nodeX) < 1.5f) {
                     return true
                 }
-                // Sample exact cubic Bezier: P0=(beakX, beakY), P1=(beakX, midY), P2=(nodeX, midY), P3=(nodeX, nodeY)
-                val midY = (t.beakY + t.nodeY) * 0.5f
-                val steps = 12
+                // Sample exact cubic Bezier: P0=(beakX, beakY), P1=(beakX, bendY), P2=(nodeX, bendY), P3=(nodeX, nodeY)
+                val bendY = t.beakY + (t.nodeY - t.beakY) * t.bendFrac
+                val steps = 14
                 for (s in 0..steps) {
                     val u = s.toFloat() / steps
                     val omt = 1f - u
                     val omt2 = omt * omt
                     val u2 = u * u
                     val bx = (omt2 * omt + 3f * omt2 * u) * t.beakX + (3f * omt * u2 + u2 * u) * t.nodeX
-                    val by = omt2 * omt * t.beakY + 3f * omt2 * u * midY + 3f * omt * u2 * midY + u2 * u * t.nodeY
+                    val by = omt2 * omt * t.beakY + 3f * omt2 * u * bendY + 3f * omt * u2 * bendY + u2 * u * t.nodeY
                     if (bx in txLeft..txRight && by in tyTop..tyBottom) {
                         return true
                     }
@@ -2947,7 +3520,7 @@ object StarBridgeGeometry {
 
             // 7. Long-span unclosed portals + focused long-span curved sky link
             for (p in longPortals) {
-                val sEnd = p.sx + p.startTailLen + p.fadeTipPx
+                val sEnd = p.sx + p.startTailLen + p.startFadeTipPx
                 if (bx1 >= p.sx && bx0 <= sEnd) {
                     val pMinY = min(p.sy, p.startLaneY)
                     val pMaxY = max(p.sy, p.startLaneY)
@@ -2962,7 +3535,7 @@ object StarBridgeGeometry {
                         }
                     }
                 }
-                val eStart = p.ex - p.endTailLen - p.fadeTipPx
+                val eStart = p.ex - p.endTailLen - p.endFadeTipPx
                 if (bx1 >= eStart && bx0 <= p.ex) {
                     val pMinY = min(p.ey, p.endLaneY)
                     val pMaxY = max(p.ey, p.endLaneY)
@@ -3145,7 +3718,7 @@ object StarBridgeGeometry {
             }
 
             for (p in longPortals) {
-                val sEnd = p.sy + p.startTailLen + p.fadeTipPx
+                val sEnd = p.sy + p.startTailLen + p.startFadeTipPx
                 if (by1 >= p.sy && by0 <= sEnd) {
                     val pMinX = min(p.sx, p.startLaneX)
                     val pMaxX = max(p.sx, p.startLaneX)
@@ -3160,7 +3733,7 @@ object StarBridgeGeometry {
                         }
                     }
                 }
-                val eStart = p.ey - p.endTailLen - p.fadeTipPx
+                val eStart = p.ey - p.endTailLen - p.endFadeTipPx
                 if (by1 >= eStart && by0 <= p.ey) {
                     val pMinX = min(p.ex, p.endLaneX)
                     val pMaxX = max(p.ex, p.endLaneX)

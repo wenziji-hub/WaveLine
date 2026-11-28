@@ -82,6 +82,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -204,7 +205,9 @@ private data class CachedHorizontalBridgeDraw(
     val remainingPath: Path?,
     val progressEndX: Float,
     val progressEndY: Float,
-    val isNowAlignedActive: Boolean
+    val isNowAlignedActive: Boolean,
+    val startTurnoutDelta: Float,
+    val endTurnoutDelta: Float
 )
 
 private data class CachedHorizontalPortalDraw(
@@ -498,26 +501,6 @@ fun WaveTimelineView(
             layout.nodes.filter { it.wavePosition == WavePosition.TROUGH && it.deckRank == 0 }
                 .sortedBy { it.columnIndex }
         }
-        // Count how many long-span portals share each simultaneous column so single long-span portals
-        // ALWAYS prefer the upper sky cleanly!
-        val longStartCountByCol = remember(longSpanArcs, nodesByTaskAndType) {
-            val counts = HashMap<Int, Int>()
-            longSpanArcs.forEach { arc ->
-                nodesByTaskAndType[arc.taskId to TimelineNodeType.START]?.let { n ->
-                    counts[n.columnIndex] = (counts[n.columnIndex] ?: 0) + 1
-                }
-            }
-            counts
-        }
-        val longEndCountByCol = remember(longSpanArcs, nodesByTaskAndType) {
-            val counts = HashMap<Int, Int>()
-            longSpanArcs.forEach { arc ->
-                nodesByTaskAndType[arc.taskId to TimelineNodeType.DEADLINE]?.let { n ->
-                    counts[n.columnIndex] = (counts[n.columnIndex] ?: 0) + 1
-                }
-            }
-            counts
-        }
 
         // =========================================================================================
         // TIER 1: PRE-MEASURED TEXT CACHE (NO zoomScale dependency -> 0 TextMeasurer calls on zoom!)
@@ -604,9 +587,12 @@ fun WaveTimelineView(
         val cardWidthDp = if (isCompactLandscape) 144.dp else 156.dp
         val heroCardHeightDp = (cardBodyHeightDp + (if (isCompactLandscape) 2.dp else 4.dp))
         val standardCardHeightDp = cardBodyHeightDp
-        val compactCardHeightDp = (cardBodyHeightDp - (if (isCompactLandscape) 3.dp else 4.dp)).coerceAtLeast(48.dp)
-        // Reserve vertical layout budget using Hero card height so cards NEVER clip Top Ruler or bottom dock!
-        val totalCardBoxHeightDp = heroCardHeightDp
+        val compactCardHeightDp = (cardBodyHeightDp - (if (isCompactLandscape) 3.dp else 4.dp)).coerceAtLeast(
+            if (isCompactLandscape) (48f * fontScaleFactor).dp else (54f * fontScaleFactor).dp
+        )
+        // Reserve vertical layout budget using Hero card height + 5dp stacked-peek clearance!
+        val peekClearanceDp = 5.dp
+        val totalCardBoxHeightDp = heroCardHeightDp + peekClearanceDp
 
         val topRulerHeightPx = with(density) { topRulerHeightDp.toPx() }
         val bottomMarginPx = with(density) { bottomMarginDp.toPx() }
@@ -855,10 +841,18 @@ fun WaveTimelineView(
                 focusedTaskId = focusedTaskId
             )
 
-            // Long-span anchors: single long-span at a simultaneous capsule anchors cleanly on the UPPER pole
-            // so its concise extension arches gracefully ABOVE the spine; 2+ simultaneous long-spans split symmetrically!
+            // Long-span anchors: evaluate ACTUAL geometric clearance to pick optimal capsule pole;
+            // 2+ long-span portals launching in the same direction alternate poles cleanly (never stacking
+            // both onto PEAK in a 3-node simultaneous group!), with opposite-pole fallback if walled in!
+            val portalBaseTailPx = (44f * zoomScale.coerceIn(0.90f, 1.05f)) * densityPx
             val longStartPts = HashMap<Long, GeoPoint>(longSpanArcs.size)
             val longEndPts = HashMap<Long, GeoPoint>(longSpanArcs.size)
+            val altLongStartPts = HashMap<Long, GeoPoint>(longSpanArcs.size)
+            val altLongEndPts = HashMap<Long, GeoPoint>(longSpanArcs.size)
+            val startColSlotSeen = HashMap<Int, Int>()
+            val endColSlotSeen = HashMap<Int, Int>()
+            val startColFirstPole = HashMap<Int, Float>()
+            val endColFirstPole = HashMap<Int, Float>()
             for (arc in longSpanArcs) {
                 val sn = nodesByTaskAndType[arc.taskId to TimelineNodeType.START]
                 val dn = nodesByTaskAndType[arc.taskId to TimelineNodeType.DEADLINE]
@@ -868,21 +862,56 @@ fun WaveTimelineView(
                 val baseEy = dn?.let { columnYsPx.getOrNull(it.columnIndex) } ?: evalWaveY(ex)
                 val snSize = sn?.simultaneousGroupSize ?: 1
                 val dnSize = dn?.simultaneousGroupSize ?: 1
-                val startMultiLong = sn != null && (longStartCountByCol[sn.columnIndex] ?: 0) >= 2
-                val endMultiLong = dn != null && (longEndCountByCol[dn.columnIndex] ?: 0) >= 2
-                val sy = if (snSize >= 2) {
-                    val sign = if (startMultiLong && sn?.wavePosition == WavePosition.TROUGH) 1f else -1f
-                    baseSy + sign * twinPoleOffsetFor(snSize)
+                val sy = if (snSize >= 2 && sn != null) {
+                    val poleOff = twinPoleOffsetFor(snSize)
+                    val colIdx = sn.columnIndex
+                    val slotInCol = startColSlotSeen[colIdx] ?: 0
+                    startColSlotSeen[colIdx] = slotInCol + 1
+                    val firstSign = startColFirstPole.getOrPut(colIdx) {
+                        StarBridgeGeometry.pickOptimalLongPortalPoleSign(
+                            anchorX = sx,
+                            isStart = true,
+                            probeTailPx = portalBaseTailPx + 12f * densityPx,
+                            regularBridges = resolvedRegularBridges,
+                            horizonArchFactor = horizonArchFactor,
+                            defaultUpper = true,
+                            anchorBaseY = baseSy,
+                            poleOffsetPx = poleOff,
+                            regularLaneStepPx = regularLaneStepPx,
+                            evalWaveY = ::evalWaveY
+                        )
+                    }
+                    val sign = if (slotInCol % 2 == 0) firstSign else -firstSign
+                    altLongStartPts[arc.taskId] = GeoPoint(sx, baseSy - sign * poleOff)
+                    baseSy + sign * poleOff
                 } else baseSy
-                val ey = if (dnSize >= 2) {
-                    val sign = if (endMultiLong && dn?.wavePosition == WavePosition.TROUGH) 1f else -1f
-                    baseEy + sign * twinPoleOffsetFor(dnSize)
+                val ey = if (dnSize >= 2 && dn != null) {
+                    val poleOff = twinPoleOffsetFor(dnSize)
+                    val colIdx = dn.columnIndex
+                    val slotInCol = endColSlotSeen[colIdx] ?: 0
+                    endColSlotSeen[colIdx] = slotInCol + 1
+                    val firstSign = endColFirstPole.getOrPut(colIdx) {
+                        StarBridgeGeometry.pickOptimalLongPortalPoleSign(
+                            anchorX = ex,
+                            isStart = false,
+                            probeTailPx = portalBaseTailPx + 12f * densityPx,
+                            regularBridges = resolvedRegularBridges,
+                            horizonArchFactor = horizonArchFactor,
+                            defaultUpper = true,
+                            anchorBaseY = baseEy,
+                            poleOffsetPx = poleOff,
+                            regularLaneStepPx = regularLaneStepPx,
+                            evalWaveY = ::evalWaveY
+                        )
+                    }
+                    val sign = if (slotInCol % 2 == 0) firstSign else -firstSign
+                    altLongEndPts[arc.taskId] = GeoPoint(ex, baseEy - sign * poleOff)
+                    baseEy + sign * poleOff
                 } else baseEy
                 longStartPts[arc.taskId] = GeoPoint(sx, sy)
                 longEndPts[arc.taskId] = GeoPoint(ex, ey)
             }
 
-            val portalBaseTailPx = (44f * zoomScale.coerceIn(0.90f, 1.05f)) * densityPx
             val portalMinTailPx = 28f * densityPx
             val portalFadeTipPx = 10f * densityPx
             val upperSafeTopY = upperDeckBeakY + 12f * densityPx
@@ -936,7 +965,9 @@ fun WaveTimelineView(
                     fadeTipPx = portalFadeTipPx,
                     nodeObstacles = nodeObstacles,
                     evalWaveY = ::evalWaveY,
-                    densityScale = densityPx
+                    densityScale = densityPx,
+                    alternateStartPoints = altLongStartPts,
+                    alternateEndPoints = altLongEndPts
                 )
                 solved.forEach { p ->
                     settledPortalLaneDeltaCache[p.arc.taskId] = (p.startLaneY - p.sy) to (p.endLaneY - p.ey)
@@ -964,8 +995,24 @@ fun WaveTimelineView(
             val cardPlacements = HashMap<String, HorizontalCardPlacement>(upperFrontNodes.size + lowerFrontNodes.size)
             val tetherObstacles = ArrayList<VerticalTetherObstacle>(upperFrontNodes.size + lowerFrontNodes.size)
             val tetherDraws = ArrayList<CachedHorizontalTetherDraw>(upperFrontNodes.size + lowerFrontNodes.size)
+            val peekClearPx = with(density) { peekClearanceDp.toPx() }
+            val bentThresholdPx = 2.5f * densityPx
 
-            fun addCardAndTether(node: WaveNodeLayout, cardLeftPx: Float, isPeak: Boolean) {
+            val upperNodeXs = upperFrontNodes.map { node -> columnXsPx.getOrElse(node.columnIndex) { mapNodeX(node.xDp) } }
+            val upperBeakXs = upperFrontNodes.indices.map { i ->
+                val frac = ((upperNodeXs[i] - upperCardLefts[i]) / cardWidthPx).coerceIn(0.18f, 0.82f)
+                upperCardLefts[i] + cardWidthPx * frac
+            }
+            val upperBendFracs = StarBridgeGeometry.computeStaggeredTetherBendFracs(upperBeakXs, upperNodeXs, bentThresholdPx)
+
+            val lowerNodeXs = lowerFrontNodes.map { node -> columnXsPx.getOrElse(node.columnIndex) { mapNodeX(node.xDp) } }
+            val lowerBeakXs = lowerFrontNodes.indices.map { i ->
+                val frac = ((lowerNodeXs[i] - lowerCardLefts[i]) / cardWidthPx).coerceIn(0.18f, 0.82f)
+                lowerCardLefts[i] + cardWidthPx * frac
+            }
+            val lowerBendFracs = StarBridgeGeometry.computeStaggeredTetherBendFracs(lowerBeakXs, lowerNodeXs, bentThresholdPx)
+
+            fun addCardAndTether(node: WaveNodeLayout, cardLeftPx: Float, isPeak: Boolean, bendFrac: Float) {
                 val nx = columnXsPx.getOrElse(node.columnIndex) { mapNodeX(node.xDp) }
                 val ny = columnYsPx.getOrElse(node.columnIndex) { evalWaveY(nx) }
                 val beakFrac = ((nx - cardLeftPx) / cardWidthPx).coerceIn(0.18f, 0.82f)
@@ -975,9 +1022,9 @@ fun WaveTimelineView(
                 val baseDockY = evalCardBeakTipY(ny, isPeak)
                 val liftPx = organicOutwardLiftPx(node, tier)
                 val cardTopPx = if (isPeak) {
-                    (baseDockY - liftPx - thisCardHeightPx).coerceAtLeast(topRulerHeightPx)
+                    (baseDockY - liftPx - thisCardHeightPx).coerceAtLeast(topRulerHeightPx + peekClearPx)
                 } else {
-                    (baseDockY + liftPx).coerceAtMost(viewportHeightPx - bottomMarginPx - thisCardHeightPx)
+                    (baseDockY + liftPx).coerceAtMost(viewportHeightPx - bottomMarginPx - peekClearPx - thisCardHeightPx)
                 }
                 val actualDockY = if (isPeak) cardTopPx + thisCardHeightPx else cardTopPx
                 cardPlacements[node.nodeKey] = HorizontalCardPlacement(
@@ -986,18 +1033,23 @@ fun WaveTimelineView(
                     beakFractionX = beakFrac
                 )
 
-                val poleY = if (node.simultaneousGroupSize >= 2) {
-                    ny + (if (isPeak) -1f else 1f) * twinPoleOffsetFor(node.simultaneousGroupSize)
-                } else ny
-                if (!isZoomInteracting) {
-                    tetherObstacles.add(VerticalTetherObstacle(beakX = beakX, beakY = actualDockY, nodeX = nx, nodeY = poleY))
-                }
                 val poleEdgeOffset = if (node.simultaneousGroupSize >= 2) {
                     twinPoleOffsetFor(node.simultaneousGroupSize) + 6f * densityPx
                 } else {
                     9f * densityPx
                 }
                 val nodeEdgeY = if (isPeak) ny - poleEdgeOffset else ny + poleEdgeOffset
+                if (!isZoomInteracting) {
+                    tetherObstacles.add(
+                        VerticalTetherObstacle(
+                            beakX = beakX,
+                            beakY = actualDockY,
+                            nodeX = nx,
+                            nodeY = nodeEdgeY,
+                            bendFrac = bendFrac
+                        )
+                    )
+                }
                 val validDir = (isPeak && actualDockY < nodeEdgeY) || (!isPeak && actualDockY > nodeEdgeY)
                 val tetherLen = abs(nodeEdgeY - actualDockY)
                 val path = Path().apply {
@@ -1006,8 +1058,8 @@ fun WaveTimelineView(
                         if (abs(beakX - nx) < 1.5f) {
                             lineTo(nx, nodeEdgeY)
                         } else {
-                            val midY = (actualDockY + nodeEdgeY) * 0.5f
-                            cubicTo(beakX, midY, nx, midY, nx, nodeEdgeY)
+                            val bendY = actualDockY + (nodeEdgeY - actualDockY) * bendFrac
+                            cubicTo(beakX, bendY, nx, bendY, nx, nodeEdgeY)
                         }
                     }
                 }
@@ -1015,8 +1067,8 @@ fun WaveTimelineView(
                     CachedHorizontalTetherDraw(node, isPeak, nx, beakX, actualDockY, nodeEdgeY, validDir, tetherLen, path)
                 )
             }
-            upperFrontNodes.forEachIndexed { idx, node -> addCardAndTether(node, upperCardLefts[idx], true) }
-            lowerFrontNodes.forEachIndexed { idx, node -> addCardAndTether(node, lowerCardLefts[idx], false) }
+            upperFrontNodes.forEachIndexed { idx, node -> addCardAndTether(node, upperCardLefts[idx], true, upperBendFracs[idx]) }
+            lowerFrontNodes.forEachIndexed { idx, node -> addCardAndTether(node, lowerCardLefts[idx], false, lowerBendFracs[idx]) }
 
             // Ultra-fast O(N) zero-binary-search base wave path (10 pts/segment!)
             val baseWavePath = buildSegmentHorizontalWavePath(
@@ -1037,7 +1089,7 @@ fun WaveTimelineView(
                 close()
             }
 
-            // Ultra-fast silky Rainbow Bridge paths (20–36 pts/arch, exact NOW progress alignment!)
+            // Ultra-fast silky Rainbow Bridge paths with seamless C2 endpoint turnouts for offset wavy/demoted lanes!
             // Layered draw order: quiet folded overflow -> demoted wave tracks -> sky arches -> focused Hero on top!
             val orderedBridges = resolvedRegularBridges.sortedBy { b ->
                 when {
@@ -1048,28 +1100,39 @@ fun WaveTimelineView(
                 }
             }
             val bridgeDraws = orderedBridges.map { bridge ->
-                fun arcY(x: Float) = StarBridgeGeometry.evalHorizontalBridgeY(
+                val (startDelta, endDelta) = computeHorizontalBridgeTurnoutDeltas(
                     bridge = bridge,
-                    x = x,
                     horizonArchFactor = horizonArchFactor,
                     laneStepPx = regularLaneStepPx,
                     baseWaveY = ::evalWaveY
                 )
+                val turnoutLenPx = 18f * densityPx
+                fun arcY(x: Float) = evalVisualHorizontalBridgeY(
+                    bridge = bridge,
+                    x = x,
+                    horizonArchFactor = horizonArchFactor,
+                    laneStepPx = regularLaneStepPx,
+                    turnoutLenPx = turnoutLenPx,
+                    startDelta = startDelta,
+                    endDelta = endDelta,
+                    baseWaveY = ::evalWaveY
+                )
                 val samples = when {
-                    bridge.hasCoupledRibbon && horizonArchFactor > 0.05f -> 40
+                    (bridge.hasCoupledRibbon || bridge.coupledStarYs != null) && horizonArchFactor > 0.05f ->
+                        (bridge.coupledStarYs?.lastIndex ?: 40).coerceIn(40, 88)
                     !bridge.isDemotedToTrack && horizonArchFactor > 0.99f -> 28
-                    else -> (bridge.arc.slotDistance * 18).coerceIn(28, 120)
+                    else -> (bridge.arc.slotDistance * 18).coerceIn(40, 128)
                 }
                 val fullPath = buildFixedSampleHorizontalPath(bridge.sx, bridge.ex, samples, ::arcY)
                 val arc = bridge.arc
                 val isActiveNow = arc.isInProgress && !arc.isDimmed && !arc.isCompleted
                 val alignedX = StarBridgeGeometry.computeAlignedProgressPos(bridge.sx, bridge.ex, nowXPx)
                 val alignedY = arcY(alignedX)
-                val elapsedSamples = max(6, ((alignedX - bridge.sx) / (bridge.ex - bridge.sx).coerceAtLeast(1f) * samples).roundToInt())
+                val elapsedSamples = max(8, ((alignedX - bridge.sx) / (bridge.ex - bridge.sx).coerceAtLeast(1f) * samples).roundToInt())
                 val elapsedPath = if (isActiveNow && alignedX > bridge.sx + 1f) {
                     buildFixedSampleHorizontalPath(bridge.sx, alignedX, elapsedSamples, ::arcY)
                 } else null
-                val remSamples = max(6, samples - elapsedSamples)
+                val remSamples = max(8, samples - elapsedSamples)
                 val remainingPath = if (isActiveNow && alignedX < bridge.ex - 1f) {
                     buildFixedSampleHorizontalPath(alignedX, bridge.ex, remSamples, ::arcY)
                 } else null
@@ -1081,7 +1144,9 @@ fun WaveTimelineView(
                     remainingPath = remainingPath,
                     progressEndX = alignedX,
                     progressEndY = alignedY,
-                    isNowAlignedActive = isActiveNow
+                    isNowAlignedActive = isActiveNow,
+                    startTurnoutDelta = startDelta,
+                    endTurnoutDelta = endDelta
                 )
             }
 
@@ -1180,8 +1245,12 @@ fun WaveTimelineView(
                 resolvedRegularBridges.forEach { bridge ->
                     val arc = bridge.arc
                     val isTaskFocused = focusedTaskId == arc.taskId
-                    val isQuietOverflow = if (horizonArchFactor > 0.5f) bridge.isOverflowFolded else arc.isOverflowFolded
-                    if ((bridge.isDemotedToTrack || isQuietOverflow) && !isTaskFocused) return@forEach
+                    val isSuppressed = if (horizonArchFactor >= 0.5f) {
+                        bridge.isDemotedToTrack || bridge.isOverflowFolded
+                    } else {
+                        arc.isOverflowFolded
+                    }
+                    if (isSuppressed && !isTaskFocused) return@forEach
                     val effectiveLod = if (isTaskFocused) 1f else pillLodAlpha
                     if (effectiveLod < 0.05f) return@forEach
                     val measured = premeasured.regularDurations[arc.taskId] ?: return@forEach
@@ -1269,8 +1338,8 @@ fun WaveTimelineView(
                     val startHalfW = startW * 0.5f
                     val startTetherClearX = startHalfW + 9f * densityPx
                     val sideGap = startH * 0.5f + 9f * densityPx
-                    val startTipX = portal.sx + portal.startTailLen + portal.fadeTipPx
-                    val startIsUpper = portal.startLaneY < evalWaveY(portal.sx)
+                    val startTipX = portal.sx + portal.startTailLen + portal.startFadeTipPx
+                    val startIsUpper = portal.startLaneY < evalWaveY(portal.sx + portal.startTailLen * 0.5f)
                     val startSimultaneous = (startNode?.simultaneousGroupSize ?: 1) >= 2
                     val startSameSideYs = if (startIsUpper) {
                         listOf(portal.startLaneY - sideGap, portal.startLaneY + sideGap, upperBayY, portal.sy - 24f * densityPx, centerYPx - 22f * densityPx)
@@ -1318,8 +1387,8 @@ fun WaveTimelineView(
                     val endHalfW = endW * 0.5f
                     val endTetherClearX = endHalfW + 9f * densityPx
                     val endSideGap = endH * 0.5f + 9f * densityPx
-                    val endTipX = portal.ex - portal.endTailLen - portal.fadeTipPx
-                    val endIsUpper = portal.endLaneY < evalWaveY(portal.ex)
+                    val endTipX = portal.ex - portal.endTailLen - portal.endFadeTipPx
+                    val endIsUpper = portal.endLaneY < evalWaveY(portal.ex - portal.endTailLen * 0.5f)
                     val endSimultaneous = (endNode?.simultaneousGroupSize ?: 1) >= 2
                     val endSameSideYs = if (endIsUpper) {
                         listOf(portal.endLaneY - endSideGap, portal.endLaneY + endSideGap, upperBayY, portal.ey - 24f * densityPx, centerYPx - 22f * densityPx)
@@ -1622,10 +1691,10 @@ fun WaveTimelineView(
                                 val s = latestStage
                                 val hitLong = s.resolvedPortals
                                     .mapNotNull { p ->
-                                        val startDist = if (offset.x in p.sx..(p.sx + p.startTailLen + p.fadeTipPx)) {
+                                        val startDist = if (offset.x in p.sx..(p.sx + p.startTailLen + p.startFadeTipPx)) {
                                             abs(offset.y - StarBridgeGeometry.evalQuarterArchPortalY(offset.x, p.sx, p.sy, p.startLaneY, p.startTailLen, isStart = true))
                                         } else Float.POSITIVE_INFINITY
-                                        val endDist = if (offset.x in (p.ex - p.endTailLen - p.fadeTipPx)..p.ex) {
+                                        val endDist = if (offset.x in (p.ex - p.endTailLen - p.endFadeTipPx)..p.ex) {
                                             abs(offset.y - StarBridgeGeometry.evalQuarterArchPortalY(offset.x, p.ex, p.ey, p.endLaneY, p.endTailLen, isStart = false))
                                         } else Float.POSITIVE_INFINITY
                                         val d = min(startDist, endDist)
@@ -1652,7 +1721,11 @@ fun WaveTimelineView(
                                                 baseWaveY = evalW
                                             )
                                             val d = abs(offset.y - wy)
-                                            if (d <= hitTolPx) bridge to d else null
+                                            if (d <= hitTolPx) {
+                                                val folded = if (latestHorizonArchFactor > 0.5f) bridge.isOverflowFolded else bridge.arc.isOverflowFolded
+                                                val score = d + (if (folded) 5.dp.toPx() else if (bridge.isDemotedToTrack && latestHorizonArchFactor > 0.5f) 2.5.dp.toPx() else 0f)
+                                                bridge to score
+                                            } else null
                                         } else null
                                     }
                                     .minByOrNull { it.second }
@@ -1806,33 +1879,24 @@ fun WaveTimelineView(
                             isTaskFocused -> 1f
                             t.node.isDimmed -> 0.16f
                             t.node.taskWithDetails.task.isCompleted -> 0.36f
-                            else -> 0.88f
+                            else -> 0.90f
                         }
-                        val isBent = abs(t.beakX - t.nx) > 4.dp.toPx()
+                        val isBent = abs(t.beakX - t.nx) > 2.5.dp.toPx()
                         if (t.validDir) {
                             val topY = min(t.beakTipY, t.nodeEdgeY)
                             val bottomY = max(t.beakTipY, t.nodeEdgeY)
                             when {
                                 isBent || isTaskFocused -> {
-                                    // Crisp silky continuous guide fiber with soft luminous halo so bent S-tethers
-                                    // trace unmistakably from card rim to timeline node even over dark sky or bridges!
+                                    // Base luminous halo behind bridges (foreground crystal pass renders crisp core on top!)
                                     drawPath(
                                         path = t.path,
-                                        color = accent.copy(alpha = (if (isTaskFocused) 0.24f else 0.14f) * alpha),
-                                        style = Stroke(width = (if (isTaskFocused) 5.dp else 4.dp).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                        color = accent.copy(alpha = (if (isTaskFocused) 0.30f else 0.22f) * alpha),
+                                        style = Stroke(width = (if (isTaskFocused) 6.dp else 5.2.dp).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                                     )
                                     drawPath(
                                         path = t.path,
-                                        brush = Brush.verticalGradient(
-                                            colors = listOf(
-                                                accent.copy(alpha = 0.82f * alpha),
-                                                accent.copy(alpha = 0.58f * alpha),
-                                                accent.copy(alpha = 0.86f * alpha)
-                                            ),
-                                            startY = topY,
-                                            endY = bottomY
-                                        ),
-                                        style = Stroke(width = (if (isTaskFocused) 1.75.dp else 1.45.dp).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                        color = accent.copy(alpha = 0.94f * alpha),
+                                        style = Stroke(width = (if (isTaskFocused) 2.dp else 1.8.dp).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                                     )
                                 }
                                 horizonArchFactor > 0.35f && t.tetherLen > 18.dp.toPx() -> {
@@ -1841,37 +1905,32 @@ fun WaveTimelineView(
                                         path = t.path,
                                         brush = Brush.verticalGradient(
                                             colors = listOf(
-                                                accent.copy(alpha = 0.68f * alpha),
-                                                accent.copy(alpha = 0.38f * alpha),
-                                                accent.copy(alpha = 0.72f * alpha)
+                                                accent.copy(alpha = 0.78f * alpha),
+                                                accent.copy(alpha = 0.56f * alpha),
+                                                accent.copy(alpha = 0.80f * alpha)
                                             ),
                                             startY = topY,
                                             endY = bottomY
                                         ),
-                                        style = Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round)
+                                        style = Stroke(width = 1.3.dp.toPx(), cap = StrokeCap.Round)
                                     )
                                 }
                                 else -> {
                                     drawPath(
                                         path = t.path,
-                                        color = accent.copy(alpha = 0.84f * alpha),
-                                        style = Stroke(width = 1.35.dp.toPx(), cap = StrokeCap.Round)
+                                        color = accent.copy(alpha = 0.86f * alpha),
+                                        style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
                                     )
                                 }
                             }
                         }
-                        if (isBent || isTaskFocused) {
+                        if (!isBent && !isTaskFocused) {
                             drawCircle(
-                                color = accent.copy(alpha = 0.28f * alpha),
-                                radius = 4.2.dp.toPx(),
+                                color = accent.copy(alpha = alpha),
+                                radius = 1.9.dp.toPx(),
                                 center = Offset(t.beakX, t.beakTipY)
                             )
                         }
-                        drawCircle(
-                            color = accent.copy(alpha = alpha),
-                            radius = (if (isBent || isTaskFocused) 2.3.dp else 1.9.dp).toPx(),
-                            center = Offset(t.beakX, t.beakTipY)
-                        )
                     }
 
                     val evalWaveForSpark: (Float) -> Float = { x ->
@@ -1895,7 +1954,7 @@ fun WaveTimelineView(
                     stage.portalDraws.forEach { pd ->
                         val p = pd.portal
                         val focused = focusedTaskId == p.arc.taskId
-                        if (!focused && p.sx + p.startTailLen + p.fadeTipPx < visLeft && p.ex - p.endTailLen - p.fadeTipPx > visRight) {
+                        if (!focused && p.sx + p.startTailLen + p.startFadeTipPx < visLeft && p.ex - p.endTailLen - p.endFadeTipPx > visRight) {
                             return@forEach
                         }
                         drawLuminousHorizontalPortal(
@@ -1905,6 +1964,85 @@ fun WaveTimelineView(
                             pulseProgress = pulseProgress,
                             waveColors = waveColors
                         )
+                    }
+
+                    // Foreground clarity pass for bent & focused card guide tethers: renders unmistakably
+                    // crisp theme-aware luminous fiber + dual anchor pins ABOVE bridges (below nodes)!
+                    val isDarkCanvas = waveColors.canvasBackgroundTop.luminance() < 0.45f
+                    stage.tetherDraws.forEach { t ->
+                        if (max(t.nx, t.beakX) < visLeft || min(t.nx, t.beakX) > visRight) return@forEach
+                        val isTaskFocused = focusedTaskId == t.node.taskWithDetails.task.id
+                        val isBent = abs(t.beakX - t.nx) > 2.5.dp.toPx()
+                        if (!isBent && !isTaskFocused) return@forEach
+                        val accent = if (t.node.nodeType == TimelineNodeType.START) {
+                            waveColors.startNodeColor
+                        } else {
+                            waveColors.deadlineNodeColor
+                        }
+                        val alpha = when {
+                            isTaskFocused -> 1f
+                            t.node.isDimmed -> 0.16f
+                            t.node.taskWithDetails.task.isCompleted -> 0.38f
+                            else -> 0.96f
+                        }
+                        if (t.validDir) {
+                            // Whisper-thin background contrast sheath (non-dimmed only) so bent tethers stay
+                            // 100% readable even when sweeping directly over bright matching-color Star Bridges!
+                            if (!t.node.isDimmed) {
+                                val sheathWidth = if (isDarkCanvas) {
+                                    if (isTaskFocused) 3.1.dp else 2.7.dp
+                                } else {
+                                    if (isTaskFocused) 3.4.dp else 3.0.dp
+                                }
+                                drawPath(
+                                    path = t.path,
+                                    color = waveColors.canvasBackgroundBottom.copy(
+                                        alpha = (if (isDarkCanvas) 0.36f else 0.68f) * alpha
+                                    ),
+                                    style = Stroke(width = sheathWidth.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                )
+                            }
+                            drawPath(
+                                path = t.path,
+                                color = accent.copy(alpha = (if (isDarkCanvas) 0.92f else 0.98f) * alpha),
+                                style = Stroke(width = (if (isTaskFocused) 1.95.dp else 1.7.dp).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            )
+                            if (isDarkCanvas) {
+                                drawPath(
+                                    path = t.path,
+                                    color = Color.White.copy(alpha = (if (isTaskFocused) 0.58f else 0.46f) * alpha),
+                                    style = Stroke(width = 0.65.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                )
+                            }
+                            // Matching luminous collar pin at node entry so bent curve target is instantly obvious
+                            drawCircle(
+                                color = accent.copy(alpha = 0.34f * alpha),
+                                radius = 3.8.dp.toPx(),
+                                center = Offset(t.nx, t.nodeEdgeY)
+                            )
+                            drawCircle(
+                                color = accent.copy(alpha = alpha),
+                                radius = 1.9.dp.toPx(),
+                                center = Offset(t.nx, t.nodeEdgeY)
+                            )
+                        }
+                        drawCircle(
+                            color = accent.copy(alpha = 0.32f * alpha),
+                            radius = 4.6.dp.toPx(),
+                            center = Offset(t.beakX, t.beakTipY)
+                        )
+                        drawCircle(
+                            color = accent.copy(alpha = alpha),
+                            radius = 2.4.dp.toPx(),
+                            center = Offset(t.beakX, t.beakTipY)
+                        )
+                        if (isDarkCanvas) {
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.72f * alpha),
+                                radius = 1.dp.toPx(),
+                                center = Offset(t.beakX, t.beakTipY)
+                            )
+                        }
                     }
 
                     if (stage.nowXPx in (visLeft - 40f)..(visRight + 40f)) {
@@ -2371,10 +2509,10 @@ private fun DrawScope.drawLuminousHorizontalPortal(
         brush = Brush.horizontalGradient(
             colors = listOf(waveColors.deadlineNodeColor.copy(alpha = if (cached.launchLitPath != null) 0.24f * baseAlpha else 0.48f * baseAlpha), Color.Transparent),
             startX = startEndX,
-            endX = startEndX + portal.fadeTipPx
+            endX = startEndX + portal.startFadeTipPx
         ),
         start = Offset(startEndX, portal.startLaneY),
-        end = Offset(startEndX + portal.fadeTipPx, portal.startLaneY),
+        end = Offset(startEndX + portal.startFadeTipPx, portal.startLaneY),
         strokeWidth = 2.6.dp.toPx(),
         cap = StrokeCap.Round,
         pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), -flowPhase * 22f)
@@ -2439,10 +2577,10 @@ private fun DrawScope.drawLuminousHorizontalPortal(
     drawLine(
         brush = Brush.horizontalGradient(
             colors = listOf(Color.Transparent, waveColors.startNodeColor.copy(alpha = if (cached.landFullyBeforeNow) 0.28f * baseAlpha else 0.48f * baseAlpha)),
-            startX = endStartX - portal.fadeTipPx,
+            startX = endStartX - portal.endFadeTipPx,
             endX = endStartX
         ),
-        start = Offset(endStartX - portal.fadeTipPx, portal.endLaneY),
+        start = Offset(endStartX - portal.endFadeTipPx, portal.endLaneY),
         end = Offset(endStartX, portal.endLaneY),
         strokeWidth = 2.6.dp.toPx(),
         cap = StrokeCap.Round,
@@ -2491,6 +2629,70 @@ private fun DrawScope.drawLuminousHorizontalPortal(
     }
 }
 
+/**
+ * Precomputes endpoint turnout deltas ONCE per bridge so 40–128 path samples & 120Hz spark draws
+ * never repeat redundant endpoint wave evaluations!
+ */
+private fun computeHorizontalBridgeTurnoutDeltas(
+    bridge: ResolvedHorizontalBridge,
+    horizonArchFactor: Float,
+    laneStepPx: Float,
+    baseWaveY: (Float) -> Float
+): Pair<Float, Float> {
+    if (bridge.ex - bridge.sx <= 2f) return 0f to 0f
+    if (horizonArchFactor >= 0.9995f && !bridge.isDemotedToTrack) return 0f to 0f
+    val baseStartY = baseWaveY(bridge.sx)
+    val baseEndY = baseWaveY(bridge.ex)
+    val anchorStartY = if (!bridge.isDemotedToTrack) {
+        baseStartY * (1f - horizonArchFactor) + bridge.sy * horizonArchFactor
+    } else {
+        baseStartY
+    }
+    val anchorEndY = if (!bridge.isDemotedToTrack) {
+        baseEndY * (1f - horizonArchFactor) + bridge.ey * horizonArchFactor
+    } else {
+        baseEndY
+    }
+    val startDelta = StarBridgeGeometry.evalHorizontalBridgeY(bridge, bridge.sx, horizonArchFactor, laneStepPx, baseWaveY) - anchorStartY
+    val endDelta = StarBridgeGeometry.evalHorizontalBridgeY(bridge, bridge.ex, horizonArchFactor, laneStepPx, baseWaveY) - anchorEndY
+    return startDelta to endDelta
+}
+
+/**
+ * Visual horizontal bridge Y evaluator with silky C2 smootherstep endpoint turnout into exact
+ * start/end node jewels for parallel offset wavy & demoted tracks (ZERO floating blunt stumps,
+ * ZERO 90-degree sticks, ZERO backwards fishhook loops, and strictly proportional lane fan-out!).
+ */
+private fun evalVisualHorizontalBridgeY(
+    bridge: ResolvedHorizontalBridge,
+    x: Float,
+    horizonArchFactor: Float,
+    laneStepPx: Float,
+    turnoutLenPx: Float,
+    startDelta: Float,
+    endDelta: Float,
+    baseWaveY: (Float) -> Float
+): Float {
+    val rawY = StarBridgeGeometry.evalHorizontalBridgeY(bridge, x, horizonArchFactor, laneStepPx, baseWaveY)
+    val span = bridge.ex - bridge.sx
+    if (span <= 2f || (abs(startDelta) <= 0.5f && abs(endDelta) <= 0.5f)) return rawY
+
+    val joinLen = min(turnoutLenPx, span * 0.22f).coerceAtLeast(1f)
+    val dxStart = x - bridge.sx
+    if (dxStart < joinLen && abs(startDelta) > 0.5f) {
+        val u = (dxStart / joinLen).coerceIn(0f, 1f)
+        val blend = u * u * u * (u * (u * 6f - 15f) + 10f)
+        return rawY - startDelta * (1f - blend)
+    }
+    val dxEnd = bridge.ex - x
+    if (dxEnd < joinLen && abs(endDelta) > 0.5f) {
+        val u = (dxEnd / joinLen).coerceIn(0f, 1f)
+        val blend = u * u * u * (u * (u * 6f - 15f) + 10f)
+        return rawY - endDelta * (1f - blend)
+    }
+    return rawY
+}
+
 private fun DrawScope.drawLuminousRainbowBridge(
     cached: CachedHorizontalBridgeDraw,
     isFocused: Boolean,
@@ -2506,21 +2708,20 @@ private fun DrawScope.drawLuminousRainbowBridge(
     if (bridge.ex - bridge.sx < 2f) return
 
     val categoryColor = Color(arc.categoryColorHex)
-    val baseAlpha = when {
+    val rawAlpha = when {
         arc.isDimmed -> 0.12f
         arc.isCompleted -> 0.36f
         else -> 1f
     }
 
-    // Quiet overflow-folded lower-priority tracks (4th+ simultaneous): whisper-soft ribbon hugging base spine
-    // until user taps/long-presses to focus! Eliminates noodle clutter while preserving full interactivity.
+    // Quiet overflow-folded lower-priority tracks (4th+ simultaneous): whisper-soft spine thread until focused!
     val isQuietOverflow = !isFocused && (if (horizonArchFactor > 0.5f) bridge.isOverflowFolded else arc.isOverflowFolded)
     if (isQuietOverflow) {
         val foldedBrush = Brush.horizontalGradient(
             colors = listOf(
-                waveColors.startNodeColor.copy(alpha = 0.24f * baseAlpha),
-                categoryColor.copy(alpha = 0.28f * baseAlpha),
-                waveColors.deadlineNodeColor.copy(alpha = 0.24f * baseAlpha)
+                waveColors.startNodeColor.copy(alpha = 0.20f * rawAlpha),
+                categoryColor.copy(alpha = 0.24f * rawAlpha),
+                waveColors.deadlineNodeColor.copy(alpha = 0.20f * rawAlpha)
             ),
             startX = bridge.sx,
             endX = bridge.ex
@@ -2528,46 +2729,27 @@ private fun DrawScope.drawLuminousRainbowBridge(
         drawPath(
             path = cached.fullPath,
             brush = foldedBrush,
-            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            style = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
         return
     }
 
     // Full-beauty radiant Star Bridge rendering (NO dark casing trenches, lush luminous aurora glow!)
+    val isCalmDemotedHorizon = bridge.isDemotedToTrack && horizonArchFactor > 0.5f && !isFocused
     val isCoupledRibbon = bridge.hasCoupledRibbon && !bridge.isDemotedToTrack && !isFocused && horizonArchFactor > 0.45f
+    val isOuterWavyLane = horizonArchFactor < 0.5f && arc.laneIndex > 0 && !isFocused
+    val baseAlpha = if (isCalmDemotedHorizon) rawAlpha * 0.62f else rawAlpha
     val coreScale = when {
-        bridge.isDemotedToTrack && horizonArchFactor > 0.5f && !isFocused -> 0.84f
+        isCalmDemotedHorizon -> 0.62f
         isCoupledRibbon -> 0.92f
-        horizonArchFactor < 0.5f && arc.laneIndex > 0 && !isFocused -> 0.92f
+        isOuterWavyLane -> 0.90f
         else -> 1f
     }
-    val auraScale = if (isCoupledRibbon) 0.88f else coreScale
-
-    // Subtle luminous capillary stem linking parallel offset wave lanes cleanly to start/end nodes
-    val baseWaveOffset = StarBridgeGeometry.computeWaveLaneOffsetPx(arc.laneIndex, laneStepPx)
-    val horizonWaveOffset = if (bridge.isDemotedToTrack) {
-        StarBridgeGeometry.computeWaveLaneOffsetPx(bridge.demotedTrackLane, laneStepPx * 0.84f)
-    } else 0f
-    val waveLaneOffset = baseWaveOffset * (1f - horizonArchFactor) + horizonWaveOffset * horizonArchFactor
-    if (abs(waveLaneOffset) > 1.5f) {
-        val baseSy = baseWaveY(bridge.sx)
-        val startCurveY = StarBridgeGeometry.evalHorizontalBridgeY(bridge, bridge.sx, horizonArchFactor, laneStepPx, baseWaveY)
-        val baseEy = baseWaveY(bridge.ex)
-        val endCurveY = StarBridgeGeometry.evalHorizontalBridgeY(bridge, bridge.ex, horizonArchFactor, laneStepPx, baseWaveY)
-        drawLine(
-            color = waveColors.startNodeColor.copy(alpha = 0.42f * baseAlpha),
-            start = Offset(bridge.sx, baseSy),
-            end = Offset(bridge.sx, startCurveY),
-            strokeWidth = 1.4.dp.toPx(),
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = waveColors.deadlineNodeColor.copy(alpha = 0.42f * baseAlpha),
-            start = Offset(bridge.ex, baseEy),
-            end = Offset(bridge.ex, endCurveY),
-            strokeWidth = 1.4.dp.toPx(),
-            cap = StrokeCap.Round
-        )
+    val auraScale = when {
+        isCalmDemotedHorizon -> 0.46f
+        isCoupledRibbon -> 0.86f
+        isOuterWavyLane -> 0.76f
+        else -> coreScale
     }
 
     val blendStartCat = lerp(waveColors.startNodeColor, categoryColor, 0.50f)
@@ -2607,7 +2789,7 @@ private fun DrawScope.drawLuminousRainbowBridge(
         cached.remainingPath?.let { remPath ->
             drawPath(
                 path = remPath,
-                color = categoryColor.copy(alpha = 0.30f),
+                color = categoryColor.copy(alpha = if (isCalmDemotedHorizon) 0.18f else 0.30f),
                 style = Stroke(
                     width = if (isFocused) 5.dp.toPx() else (3.8f * coreScale).dp.toPx(),
                     cap = StrokeCap.Round,
@@ -2638,21 +2820,36 @@ private fun DrawScope.drawLuminousRainbowBridge(
             )
 
             val litSpan = cached.progressEndX - bridge.sx
-            if (litSpan > 16.dp.toPx()) {
+            if (!isCalmDemotedHorizon && litSpan > 16.dp.toPx()) {
                 val beadX = bridge.sx + litSpan * flowPhase
-                val beadY = StarBridgeGeometry.evalHorizontalBridgeY(
-                    bridge, beadX, horizonArchFactor, laneStepPx, baseWaveY
+                val beadY = evalVisualHorizontalBridgeY(
+                    bridge = bridge,
+                    x = beadX,
+                    horizonArchFactor = horizonArchFactor,
+                    laneStepPx = laneStepPx,
+                    turnoutLenPx = 18.dp.toPx(),
+                    startDelta = cached.startTurnoutDelta,
+                    endDelta = cached.endTurnoutDelta,
+                    baseWaveY = baseWaveY
                 )
                 drawCircle(color = categoryColor.copy(alpha = 0.48f), radius = 4.6.dp.toPx(), center = Offset(beadX, beadY))
                 drawCircle(color = Color.White.copy(alpha = 0.94f), radius = 2.dp.toPx(), center = Offset(beadX, beadY))
             }
         }
-        drawNowAlignedCometHead(
-            center = Offset(cached.progressEndX, cached.progressEndY),
-            categoryColor = categoryColor,
-            nowBeaconColor = waveColors.nowBeaconColor,
-            pulseProgress = pulseProgress
-        )
+        if (isCalmDemotedHorizon) {
+            drawCircle(
+                color = categoryColor.copy(alpha = 0.65f * baseAlpha),
+                radius = 2.4.dp.toPx(),
+                center = Offset(cached.progressEndX, cached.progressEndY)
+            )
+        } else {
+            drawNowAlignedCometHead(
+                center = Offset(cached.progressEndX, cached.progressEndY),
+                categoryColor = categoryColor,
+                nowBeaconColor = waveColors.nowBeaconColor,
+                pulseProgress = pulseProgress
+            )
+        }
     } else {
         drawPath(
             path = cached.fullPath,
@@ -3049,7 +3246,6 @@ private fun SleekWaveNodeCard(
                 val peekInset = 12.dp.toPx()
                 val peekStroke = Stroke(width = 0.8.dp.toPx())
                 val dockY = if (isPeak) size.height else 0f
-                val dockX = size.width * beakFractionProvider().coerceIn(0.22f, 0.78f)
                 val anchorDotR = 2.dp.toPx()
 
                 onDrawBehind {
@@ -3081,8 +3277,9 @@ private fun SleekWaveNodeCard(
                     )
                     // Refined crisp hairline rim
                     drawRoundRect(color = borderColor, cornerRadius = corner, style = borderStroke)
-                    // Quiet minimalist tether anchor dot on rim
-                    drawCircle(color = typeAccent.copy(alpha = 0.78f), radius = anchorDotR, center = Offset(dockX, dockY))
+                    // Dynamic synced rim anchor dot (evaluated INSIDE onDrawBehind so it NEVER lags/doubles on zoom!)
+                    val dockX = size.width * beakFractionProvider().coerceIn(0.18f, 0.82f)
+                    drawCircle(color = typeAccent.copy(alpha = 0.85f), radius = anchorDotR, center = Offset(dockX, dockY))
                 }
             }
             .combinedClickable(
@@ -3195,7 +3392,8 @@ private fun SleekWaveNodeCard(
                     Text(
                         text = model.countdownText,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = if (isCompact || isCompactTier) 8.5.sp else 9.sp
+                            fontSize = if (isCompact || isCompactTier) 8.5.sp else 9.sp,
+                            lineHeight = 11.sp
                         ),
                         fontWeight = if (model.urgency == TaskUrgency.OVERDUE || model.urgency == TaskUrgency.CRITICAL) {
                             FontWeight.SemiBold
@@ -3217,7 +3415,8 @@ private fun SleekWaveNodeCard(
                         Text(
                             text = model.categoryName,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = if (isCompact || isCompactTier) 8.5.sp else 9.sp
+                                fontSize = if (isCompact || isCompactTier) 8.5.sp else 9.sp,
+                                lineHeight = 11.sp
                             ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f),
                             maxLines = 1,
