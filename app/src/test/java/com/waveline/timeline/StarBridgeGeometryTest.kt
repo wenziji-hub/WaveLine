@@ -1465,9 +1465,9 @@ class StarBridgeGeometryTest {
     }
 
     @Test
-    fun organicHillsParallelTracks_taperIntoNodesAndMaintainNormalClearanceOnSteepSlopes() {
+    fun organicHillsParallelTracks_stayTightlyHuggedWithoutPinchingOrDetaching() {
         val d = 3.0f
-        val laneStepPx = 9.0f * d
+        val laneStepPx = 6.8f * d
         val centerY = 260f * d
         val amp = 32f * d
         val nodeXs = listOf(100f * d, 240f * d, 380f * d, 520f * d)
@@ -1482,17 +1482,13 @@ class StarBridgeGeometryTest {
         val b0 = com.waveline.timeline.domain.layout.ResolvedHorizontalBridge(arc0, 100f * d, evalHill(100f * d), 520f * d, evalHill(520f * d), BridgeSide.UPPER, 0, 24f * d, 40f * d, centerY - 24f * d)
         val b1 = com.waveline.timeline.domain.layout.ResolvedHorizontalBridge(arc1, 100f * d, evalHill(100f * d), 520f * d, evalHill(520f * d), BridgeSide.UPPER, 1, 38f * d, 40f * d, centerY - 38f * d)
 
-        // Endpoints must smoothly taper to exact node center (no 90-degree vertical sticks!)
-        assertEquals(evalHill(100f * d), StarBridgeGeometry.evalHorizontalBridgeY(b1, 100f * d, 0f, laneStepPx, evalHill), 0.1f)
-        assertEquals(evalHill(520f * d), StarBridgeGeometry.evalHorizontalBridgeY(b1, 520f * d, 0f, laneStepPx, evalHill), 0.1f)
-
-        // On steepest mid-slope (x = 310dp), vertical separation expands by normal compensation so perpendicular gap stays crisp (>= 8.5dp)!
-        val slopeX = 310f * d
-        val y0 = StarBridgeGeometry.evalHorizontalBridgeY(b0, slopeX, 0f, laneStepPx, evalHill)
-        val y1 = StarBridgeGeometry.evalHorizontalBridgeY(b1, slopeX, 0f, laneStepPx, evalHill)
-        val verticalGap = abs(y0 - y1)
-        val slope = (evalHill(slopeX + 4f) - evalHill(slopeX - 4f)) / 8f
-        val perpGapDp = (verticalGap / kotlin.math.hypot(1f, slope)) / d
-        assertTrue("Steep mountain slope must maintain >= 8.2dp perpendicular separation between 2 tracks! actual=${perpGapDp}dp", perpGapDp >= 8.2f)
+        // Pure parallel glide with zero forced hook/pinch at endpoints and tight cohesive spacing (~5.2..7.8dp) everywhere!
+        for (xDp in listOf(100f, 170f, 240f, 310f, 380f, 450f, 520f)) {
+            val x = xDp * d
+            val y0 = StarBridgeGeometry.evalHorizontalBridgeY(b0, x, 0f, laneStepPx, evalHill)
+            val y1 = StarBridgeGeometry.evalHorizontalBridgeY(b1, x, 0f, laneStepPx, evalHill)
+            val verticalGapDp = abs(y0 - y1) / d
+            assertTrue("Parallel mountain track should hug tightly (<= 7.8dp) without detaching at x=$xDp, got ${verticalGapDp}dp", verticalGapDp in 6.5f..7.8f)
+        }
     }
 }

@@ -663,7 +663,7 @@ fun VerticalWaveTimelineView(
         val cardTotalWidthDp = with(density) {
             (viewportWidthPx - cardLeftEdgePx - cardRightMarginPx).coerceAtLeast(168.dp.toPx()).toDp()
         }
-        val regularVLaneStepPx = 8.6f * densityPx
+        val regularVLaneStepPx = 6.6f * densityPx
 
         // =========================================================================================
         // TIER 3: ULTRA-FAST VERTICAL STAGE CACHE (0ms PillPlacer/TextMeasurer during zoom!)
@@ -2193,37 +2193,29 @@ private fun DrawScope.drawLuminousVerticalRainbowBridge(
 
     val blendStartCat = lerp(waveColors.startNodeColor, categoryColor, 0.50f)
     val blendCatEnd = lerp(categoryColor, waveColors.deadlineNodeColor, 0.48f)
-    val isWavyParallelTrack = (horizonArchFactor < 0.65f || bridge.isDemotedToTrack) && !isFocused
     val isCoupledRibbon = bridge.hasCoupledRibbon && !bridge.isDemotedToTrack && !isFocused && horizonArchFactor > 0.45f
-    val needsCrispTrackCasing = (isWavyParallelTrack || isCoupledRibbon) && !arc.isDimmed
     val coreScale = when {
-        bridge.isDemotedToTrack && !isFocused -> 0.78f
-        isWavyParallelTrack -> 0.82f
-        isCoupledRibbon -> 0.88f
+        bridge.isDemotedToTrack && !isFocused -> 0.84f
+        isCoupledRibbon -> 0.92f
+        horizonArchFactor < 0.5f && arc.laneIndex > 0 && !isFocused -> 0.92f
         else -> 1f
     }
-    val auraScale = when {
-        isWavyParallelTrack -> 0.66f
-        isCoupledRibbon -> 0.74f
-        else -> coreScale
-    }
-    val glowAlphaMul = if (isWavyParallelTrack) 0.74f else 1f
-    val trackCasingColor = waveColors.canvasBackgroundBottom.copy(alpha = 0.86f * baseAlpha)
+    val auraScale = if (isCoupledRibbon) 0.88f else coreScale
 
     val outerAuraBrush = Brush.verticalGradient(
         colors = listOf(
-            waveColors.startNodeColor.copy(alpha = (if (isFocused) 0.34f else 0.21f * glowAlphaMul) * baseAlpha),
-            categoryColor.copy(alpha = (if (isFocused) 0.38f else 0.24f * glowAlphaMul) * baseAlpha),
-            waveColors.deadlineNodeColor.copy(alpha = (if (isFocused) 0.34f else 0.21f * glowAlphaMul) * baseAlpha)
+            waveColors.startNodeColor.copy(alpha = (if (isFocused) 0.34f else 0.22f) * baseAlpha),
+            categoryColor.copy(alpha = (if (isFocused) 0.38f else 0.25f) * baseAlpha),
+            waveColors.deadlineNodeColor.copy(alpha = (if (isFocused) 0.34f else 0.22f) * baseAlpha)
         ),
         startY = bridge.sy,
         endY = bridge.ey
     )
     val midGlowBrush = Brush.verticalGradient(
         colors = listOf(
-            waveColors.startNodeColor.copy(alpha = (if (isFocused) 0.44f else 0.28f * glowAlphaMul) * baseAlpha),
-            categoryColor.copy(alpha = (if (isFocused) 0.48f else 0.30f * glowAlphaMul) * baseAlpha),
-            waveColors.deadlineNodeColor.copy(alpha = (if (isFocused) 0.44f else 0.28f * glowAlphaMul) * baseAlpha)
+            waveColors.startNodeColor.copy(alpha = (if (isFocused) 0.44f else 0.30f) * baseAlpha),
+            categoryColor.copy(alpha = (if (isFocused) 0.48f else 0.32f) * baseAlpha),
+            waveColors.deadlineNodeColor.copy(alpha = (if (isFocused) 0.44f else 0.30f) * baseAlpha)
         ),
         startY = bridge.sy,
         endY = bridge.ey
@@ -2242,16 +2234,9 @@ private fun DrawScope.drawLuminousVerticalRainbowBridge(
 
     if (cached.isNowAlignedActive) {
         cached.remainingPath?.let { remPath ->
-            if (needsCrispTrackCasing) {
-                drawPath(
-                    path = remPath,
-                    color = trackCasingColor,
-                    style = Stroke(width = (3.8f * coreScale + 2.2f).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-            }
             drawPath(
                 path = remPath,
-                color = categoryColor.copy(alpha = 0.34f),
+                color = categoryColor.copy(alpha = 0.30f),
                 style = Stroke(
                     width = if (isFocused) 5.dp.toPx() else (3.8f * coreScale).dp.toPx(),
                     cap = StrokeCap.Round,
@@ -2270,22 +2255,15 @@ private fun DrawScope.drawLuminousVerticalRainbowBridge(
                 brush = midGlowBrush,
                 style = Stroke(width = (if (isFocused) 11f else 8.2f * auraScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
-            if (needsCrispTrackCasing) {
-                drawPath(
-                    path = elapsedPath,
-                    color = trackCasingColor,
-                    style = Stroke(width = (4.8f * coreScale + 2.2f).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-            }
             drawPath(
                 path = elapsedPath,
                 brush = coreRainbowBrush,
-                style = Stroke(width = (if (isFocused) 6f else 4.8f * coreScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                style = Stroke(width = (if (isFocused) 6f else 4.7f * coreScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
             drawPath(
                 path = elapsedPath,
-                color = Color.White.copy(alpha = 0.38f * baseAlpha),
-                style = Stroke(width = (if (isFocused) 1.3f else 1.05f * coreScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                color = Color.White.copy(alpha = 0.44f * baseAlpha),
+                style = Stroke(width = (if (isFocused) 1.35f else 1.15f * coreScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
 
             val litSpan = cached.progressEndY - bridge.sy
@@ -2294,7 +2272,7 @@ private fun DrawScope.drawLuminousVerticalRainbowBridge(
                 val beadX = StarBridgeGeometry.evalVerticalBridgeX(
                     bridge, beadY, horizonArchFactor, laneStepPx, baseWaveX
                 )
-                drawCircle(color = categoryColor.copy(alpha = 0.48f), radius = 4.5.dp.toPx(), center = Offset(beadX, beadY))
+                drawCircle(color = categoryColor.copy(alpha = 0.48f), radius = 4.6.dp.toPx(), center = Offset(beadX, beadY))
                 drawCircle(color = Color.White.copy(alpha = 0.94f), radius = 2.dp.toPx(), center = Offset(beadX, beadY))
             }
         }
@@ -2315,22 +2293,15 @@ private fun DrawScope.drawLuminousVerticalRainbowBridge(
             brush = midGlowBrush,
             style = Stroke(width = (if (isFocused) 10.5f else 7.8f * auraScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
-        if (needsCrispTrackCasing) {
-            drawPath(
-                path = cached.fullPath,
-                color = trackCasingColor,
-                style = Stroke(width = (4.7f * coreScale + 2.2f).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-            )
-        }
         drawPath(
             path = cached.fullPath,
             brush = coreRainbowBrush,
-            style = Stroke(width = (if (isFocused) 5.8f else 4.7f * coreScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            style = Stroke(width = (if (isFocused) 5.8f else 4.6f * coreScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
         drawPath(
             path = cached.fullPath,
-            color = Color.White.copy(alpha = 0.34f * baseAlpha),
-            style = Stroke(width = (if (isFocused) 1.25f else 1.0f * coreScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            color = Color.White.copy(alpha = 0.40f * baseAlpha),
+            style = Stroke(width = (if (isFocused) 1.3f else 1.1f * coreScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
     }
 }
