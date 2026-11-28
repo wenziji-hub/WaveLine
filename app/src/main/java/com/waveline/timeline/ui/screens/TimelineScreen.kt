@@ -45,7 +45,6 @@ import androidx.compose.material.icons.rounded.StayCurrentLandscape
 import androidx.compose.material.icons.rounded.StayCurrentPortrait
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -84,7 +83,6 @@ import com.waveline.timeline.domain.model.UrgencyCalculator
 import com.waveline.timeline.domain.model.WaveCurveStyle
 import com.waveline.timeline.domain.model.WaveSpanArcLayout
 import com.waveline.timeline.ui.components.SimultaneousClusterSheet
-import com.waveline.timeline.ui.components.Spatial3DTimelineView
 import com.waveline.timeline.ui.components.VerticalWaveTimelineView
 import com.waveline.timeline.ui.components.WaveTimelineView
 import com.waveline.timeline.ui.state.TimelineUiState
@@ -143,11 +141,10 @@ fun TimelineScreen(
         dismissPanels()
     }
 
-    val activeStageMode = when (prefs.orientationMode) {
-        TimelineOrientationMode.SPATIAL_3D -> 0
-        TimelineOrientationMode.VERTICAL -> 1
-        TimelineOrientationMode.HORIZONTAL -> 2
-        TimelineOrientationMode.AUTO -> if (isDeviceLandscape) 2 else 1
+    val useVerticalAxis = when (prefs.orientationMode) {
+        TimelineOrientationMode.VERTICAL -> true
+        TimelineOrientationMode.HORIZONTAL -> false
+        TimelineOrientationMode.AUTO -> !isDeviceLandscape
     }
 
     val todayShort = remember(uiState.nowMillis) {
@@ -528,15 +525,15 @@ fun TimelineScreen(
                     }
                 } else {
                     AnimatedContent(
-                        targetState = activeStageMode,
+                        targetState = useVerticalAxis,
                         transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(180)) },
                         label = "timeline_axis_switch",
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                    ) { stageMode ->
-                        when (stageMode) {
-                            0 -> Spatial3DTimelineView(
+                    ) { isVertical ->
+                        if (isVertical) {
+                            VerticalWaveTimelineView(
                                 layout = uiState.layout,
                                 curveStyle = prefs.curveStyle,
                                 nowMillis = uiState.nowMillis,
@@ -552,23 +549,8 @@ fun TimelineScreen(
                                 },
                                 modifier = Modifier.fillMaxSize()
                             )
-                            1 -> VerticalWaveTimelineView(
-                                layout = uiState.layout,
-                                curveStyle = prefs.curveStyle,
-                                nowMillis = uiState.nowMillis,
-                                focusedTaskId = uiState.focusedTaskId,
-                                scrollToNowSignal = scrollToNowSignal,
-                                scrollToXSignal = scrollToXSignal,
-                                onNodeClick = onOpenTaskDetail,
-                                onNodeFocusToggle = onToggleFocusTask,
-                                onJumpToNode = onJumpToNode,
-                                onToggleComplete = onToggleTaskComplete,
-                                onOpenSimultaneousCluster = { col ->
-                                    activeClusterMinuteBucket = Math.floorDiv(col.timestampMillis, 60_000L)
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            else -> WaveTimelineView(
+                        } else {
+                            WaveTimelineView(
                                 layout = uiState.layout,
                                 curveStyle = prefs.curveStyle,
                                 nowMillis = uiState.nowMillis,
@@ -710,16 +692,15 @@ fun TimelineScreen(
                             )
                         }
 
-                        // Orientation / Spatial Mode Selector: 3D 星河 / 2D 自动 / 2D 竖向 / 2D 横向
+                        // Orientation Mode Selector: Auto / Vertical / Horizontal
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             TimelineOrientationMode.entries.forEach { mode ->
                                 val selected = prefs.orientationMode == mode
                                 val icon = when (mode) {
-                                    TimelineOrientationMode.SPATIAL_3D -> Icons.Rounded.ViewInAr
                                     TimelineOrientationMode.AUTO -> Icons.Rounded.ScreenRotation
                                     TimelineOrientationMode.VERTICAL -> Icons.Rounded.StayCurrentPortrait
                                     TimelineOrientationMode.HORIZONTAL -> Icons.Rounded.StayCurrentLandscape
@@ -741,17 +722,17 @@ fun TimelineScreen(
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.Center,
-                                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp)
+                                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 6.dp)
                                     ) {
                                         Icon(
                                             imageVector = icon,
                                             contentDescription = null,
                                             tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(13.dp)
+                                            modifier = Modifier.size(14.dp)
                                         )
-                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            text = mode.shortLabel,
+                                            text = mode.label,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                             color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,

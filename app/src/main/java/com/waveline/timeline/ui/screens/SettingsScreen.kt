@@ -536,9 +536,9 @@ fun SettingsScreen(
         SettingsSectionCard(title = "时间线偏好") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("时间线空间维度与方向", style = MaterialTheme.typography.titleSmall)
+                    Text("曲线横竖屏模式", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "默认启用 3D 透视星河轨道（多目标星桥立体扇面分层 + 长周期外轨 + 悬浮立体卡片），随时可切回 2D 竖向/横向曲线",
+                        "默认随手机方向自动切换：竖屏呈现上下流畅曲线，横屏展开宽阔水平曲线",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -550,7 +550,7 @@ fun SettingsScreen(
                             FilterChip(
                                 selected = preferences.orientationMode == mode,
                                 onClick = { onSelectOrientationMode(mode) },
-                                label = { Text(mode.shortLabel, style = MaterialTheme.typography.labelSmall) }
+                                label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
                             )
                         }
                     }

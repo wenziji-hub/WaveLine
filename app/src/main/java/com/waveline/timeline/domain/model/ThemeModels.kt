@@ -28,10 +28,9 @@ enum class WaveCurveStyle(
 }
 
 enum class TimelineOrientationMode(val label: String, val shortLabel: String) {
-    SPATIAL_3D("3D 星河", "3D"),
-    AUTO("2D 自动", "自动"),
-    VERTICAL("2D 竖向", "竖向"),
-    HORIZONTAL("2D 横向", "横向")
+    AUTO("随屏幕旋转", "自动"),
+    VERTICAL("竖屏曲线", "竖向"),
+    HORIZONTAL("横屏曲线", "横向")
 }
 
 enum class TimelineLayoutMode(val label: String) {
@@ -49,7 +48,7 @@ data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val palette: AppThemePalette = AppThemePalette.AURORA,
     val curveStyle: WaveCurveStyle = WaveCurveStyle.ORGANIC_HILLS,
-    val orientationMode: TimelineOrientationMode = TimelineOrientationMode.SPATIAL_3D,
+    val orientationMode: TimelineOrientationMode = TimelineOrientationMode.AUTO,
     val layoutMode: TimelineLayoutMode = TimelineLayoutMode.PEAK_TROUGH,
     val timeScale: TimeScale = TimeScale.DAY,
     val showCompletedOnTimeline: Boolean = true,
