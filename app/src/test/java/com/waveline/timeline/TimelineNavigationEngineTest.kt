@@ -1,0 +1,179 @@
+package com.waveline.timeline
+
+import com.waveline.timeline.data.local.entity.CategoryEntity
+import com.waveline.timeline.data.local.entity.TaskWithDetails
+import com.waveline.timeline.data.local.entity.TimelineTaskEntity
+import com.waveline.timeline.domain.layout.CurveMorphSampler
+import com.waveline.timeline.domain.layout.TimelineNavigationEngine
+import com.waveline.timeline.domain.layout.WaveLayoutEngine
+import com.waveline.timeline.domain.model.TimeScale
+import com.waveline.timeline.domain.model.TimelineJumpRequest
+import com.waveline.timeline.domain.model.TimelineLayoutMode
+import com.waveline.timeline.domain.model.TimelineNodeType
+import com.waveline.timeline.domain.model.WaveCurveStyle
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
+
+class TimelineNavigationEngineTest {
+
+    private val zone = ZoneId.of("Asia/Shanghai")
+    private val today = LocalDate.of(2026, 11, 28)
+    private val todayNoonMs = today.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+    private val dayMs = 24L * 3_600_000L
+    private val workCat = CategoryEntity(1L, "工作", 0xFF38BDF8L, "work")
+
+    @Test
+    fun mergedDateAnchors_returnsExactTodayWhenNowIsBeforeFirstTask() {
+        // All tasks are 3 to 5 days in the future; NOW sits earlier at pos 80f!
+        val colPositions = listOf(200f, 400f, 600f)
+        val colTimestamps = listOf(todayNoonMs + 3 * dayMs, todayNoonMs + 4 * dayMs, todayNoonMs + 5 * dayMs)
+        val anchors = TimelineNavigationEngine.buildMergedDateAnchors(colPositions, colTimestamps, nowPosPx = 80f, nowMillis = todayNoonMs)
+
+        // Scrolling to NOW (80f) MUST resolve to today!
+        val epochAtNow = TimelineNavigationEngine.resolveFocalEpochDay(80f, anchors, todayNoonMs, zone)
+        assertEquals(today.toEpochDay(), epochAtNow)
+
+        // Overscrolling BEFORE NOW (e.g. -50f) MUST clamp to today (never extrapolate into the past!)
+        val epochOverscrollBefore = TimelineNavigationEngine.resolveFocalEpochDay(-50f, anchors, todayNoonMs, zone)
+        assertEquals(today.toEpochDay(), epochOverscrollBefore)
+
+        // Scrolling onto column 1 (400f) resolves to today + 4 days
+        val epochAtCol1 = TimelineNavigationEngine.resolveFocalEpochDay(400f, anchors, todayNoonMs, zone)
+        assertEquals(today.plusDays(4).toEpochDay(), epochAtCol1)
+
+        // Overscrolling AFTER last column (9999f) clamps cleanly to last day (+5d)
+        val epochOverscrollAfter = TimelineNavigationEngine.resolveFocalEpochDay(9999f, anchors, todayNoonMs, zone)
+        assertEquals(today.plusDays(5).toEpochDay(), epochOverscrollAfter)
+    }
+
+    @Test
+    fun mergedDateAnchors_returnsExactTodayWhenNowIsAfterLastTask() {
+        val colPositions = listOf(120f, 300f)
+        val colTimestamps = listOf(todayNoonMs - 4 * dayMs, todayNoonMs - 2 * dayMs)
+        val anchors = TimelineNavigationEngine.buildMergedDateAnchors(colPositions, colTimestamps, nowPosPx = 460f, nowMillis = todayNoonMs)
+
+        assertEquals(today.toEpochDay(), TimelineNavigationEngine.resolveFocalEpochDay(460f, anchors, todayNoonMs, zone))
+        assertEquals(today.minusDays(4).toEpochDay(), TimelineNavigationEngine.resolveFocalEpochDay(120f, anchors, todayNoonMs, zone))
+        assertEquals(today.toEpochDay(), TimelineNavigationEngine.resolveFocalEpochDay(800f, anchors, todayNoonMs, zone))
+    }
+
+    @Test
+    fun formatHeaderDateLabel_handlesRelativeDaysWeekdaysAndCrossYear() {
+        assertEquals("11/28 今天", TimelineNavigationEngine.formatHeaderDateLabel(LocalDate.of(2026, 11, 28), today))
+        assertEquals("11/29 明天", TimelineNavigationEngine.formatHeaderDateLabel(LocalDate.of(2026, 11, 29), today))
+        assertEquals("11/27 昨天", TimelineNavigationEngine.formatHeaderDateLabel(LocalDate.of(2026, 11, 27), today))
+        assertEquals("12/4 周五", TimelineNavigationEngine.formatHeaderDateLabel(LocalDate.of(2026, 12, 4), today))
+        assertEquals("2027/1/5", TimelineNavigationEngine.formatHeaderDateLabel(LocalDate.of(2027, 1, 5), today))
+    }
+
+    @Test
+    fun emptyAnchors_fallBackGracefullyToNowMillis() {
+        val ts = TimelineNavigationEngine.interpolateTimestampAtPos(300f, emptyList(), todayNoonMs)
+        assertEquals(todayNoonMs, ts)
+    }
+
+    @Test
+    fun columnSteppersAndFocusPromotion_workAtBoundaries() {
+        val cols = listOf(100f, 250f, 420f)
+        assertNull(TimelineNavigationEngine.findPrevColumnIndex(100f, cols))
+        assertEquals(0, TimelineNavigationEngine.findPrevColumnIndex(250f, cols))
+        assertEquals(1, TimelineNavigationEngine.findPrevColumnIndex(420f, cols))
+
+        assertEquals(1, TimelineNavigationEngine.findNextColumnIndex(100f, cols))
+        assertEquals(2, TimelineNavigationEngine.findNextColumnIndex(250f, cols))
+        assertNull(TimelineNavigationEngine.findNextColumnIndex(420f, cols))
+
+        // Simultaneous cluster focus promotion in view layer
+        val t1 = TaskWithDetails(TimelineTaskEntity(1L, "A", startTimeMillis = todayNoonMs), workCat)
+        val t2 = TaskWithDetails(TimelineTaskEntity(2L, "B", startTimeMillis = todayNoonMs), workCat)
+        val t3 = TaskWithDetails(TimelineTaskEntity(3L, "C", startTimeMillis = todayNoonMs), workCat)
+        val layout = WaveLayoutEngine.buildLayout(
+            tasks = listOf(t1, t2, t3),
+            nowMillis = todayNoonMs,
+            layoutMode = TimelineLayoutMode.PEAK_TROUGH,
+            timeScale = TimeScale.DAY,
+            selectedCategoryId = null,
+            isolateCategory = false,
+            showCompleted = true
+        )
+        val colNodes = layout.timeColumns.first().nodes
+        val promoted = TimelineNavigationEngine.promoteFocusedInColumn(colNodes, focusedTaskId = 3L)
+        assertEquals(3L, promoted.first().taskWithDetails.task.id)
+        assertEquals(3, promoted.size)
+    }
+
+    @Test
+    fun resolveJumpTarget_respectsExplicitNodeTypeAndSmartDefault() {
+        val paired = TaskWithDetails(
+            TimelineTaskEntity(10L, "配对任务", startTimeMillis = todayNoonMs - 3_600_000L, deadlineMillis = todayNoonMs + 3_600_000L),
+            workCat
+        )
+        val layout = WaveLayoutEngine.buildLayout(
+            tasks = listOf(paired),
+            nowMillis = todayNoonMs,
+            layoutMode = TimelineLayoutMode.PEAK_TROUGH,
+            timeScale = TimeScale.DAY,
+            selectedCategoryId = null,
+            isolateCategory = false,
+            showCompleted = true
+        )
+        val jumpStart = TimelineNavigationEngine.resolveJumpTarget(
+            TimelineJumpRequest(1L, targetTaskId = 10L, targetNodeType = TimelineNodeType.START),
+            layout,
+            todayNoonMs
+        )
+        val jumpEnd = TimelineNavigationEngine.resolveJumpTarget(
+            TimelineJumpRequest(2L, targetTaskId = 10L, targetNodeType = TimelineNodeType.DEADLINE),
+            layout,
+            todayNoonMs
+        )
+        assertNotNull(jumpStart)
+        assertNotNull(jumpEnd)
+        assertTrue(jumpEnd!!.targetXDp > jumpStart!!.targetXDp)
+
+        // Regression test: explicit targetXDp (e.g. "← 起点" pill / LongSpanHorizonStrip) with targetNodeType=null
+        // MUST jump to START even when task is already in-progress (must NOT snap back to DEADLINE!)
+        val jumpByStartXDp = TimelineNavigationEngine.resolveJumpTarget(
+            TimelineJumpRequest(3L, targetXDp = jumpStart.targetXDp, targetTaskId = 10L, targetNodeType = null),
+            layout,
+            todayNoonMs
+        )
+        assertNotNull(jumpByStartXDp)
+        assertEquals(jumpStart.targetXDp, jumpByStartXDp!!.targetXDp, 0.5f)
+        assertEquals(jumpStart.columnIndex, jumpByStartXDp.columnIndex)
+    }
+
+    @Test
+    fun curveMorphSampler_interpolatesEndpointsAndClipsViewportAccurately() {
+        val cols = listOf(100f, 260f, 420f, 580f, 740f)
+        val sampled = CurveMorphSampler.sampleBaseWave(
+            totalAxisPx = 900f,
+            columnAxisPx = cols,
+            startOffsetPx = 100f,
+            halfWavePx = 160f,
+            centerCrossPx = 300f,
+            amplitudePx = 40f,
+            fromStyle = WaveCurveStyle.ORGANIC_HILLS,
+            toStyle = WaveCurveStyle.HORIZON_ARC
+        )
+        assertTrue(sampled.size > 40)
+        // Progress 0 matches fromStyle; progress 1 matches toStyle; midpoint is exact linear blend
+        val midIdx = sampled.size / 2
+        val y0 = sampled.evalCrossAtIndex(midIdx, 0f)
+        val y1 = sampled.evalCrossAtIndex(midIdx, 1f)
+        val yMid = sampled.evalCrossAtIndex(midIdx, 0.5f)
+        assertEquals((y0 + y1) * 0.5f, yMid, 0.01f)
+
+        // Viewport clipping skips points outside [250, 450]
+        val range = sampled.visibleIndexRange(250f, 450f)
+        assertTrue(range.first > 0)
+        assertTrue(range.last < sampled.size - 1)
+        assertTrue(sampled.axisCoords[range.first] <= 250f)
+        assertTrue(sampled.axisCoords[range.last] >= 450f)
+    }
+}

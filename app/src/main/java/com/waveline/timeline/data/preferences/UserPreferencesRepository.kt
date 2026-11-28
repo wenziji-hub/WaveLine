@@ -36,6 +36,9 @@ class UserPreferencesRepository(context: Context) {
         val TIME_SCALE = stringPreferencesKey("time_scale")
         val SHOW_COMPLETED = booleanPreferencesKey("show_completed")
         val FILTER_ISOLATE = booleanPreferencesKey("filter_isolate")
+        val PROXIMITY_POP_OUT_CARDS = booleanPreferencesKey("proximity_pop_out_cards")
+        val ENABLE_3D_GYRO_PARALLAX = booleanPreferencesKey("enable_3d_gyro_parallax")
+        val SHOW_3D_FLOATING_ARCHES = booleanPreferencesKey("show_3d_floating_arches")
         val DEFAULT_START_REMINDER = intPreferencesKey("default_start_reminder")
         val DEFAULT_DEADLINE_REMINDER = intPreferencesKey("default_deadline_reminder")
         val GITHUB_REPO = stringPreferencesKey("github_repo")
@@ -65,6 +68,9 @@ class UserPreferencesRepository(context: Context) {
                 ?: TimeScale.DAY,
             showCompletedOnTimeline = prefs[Keys.SHOW_COMPLETED] ?: true,
             filterIsolateCategory = prefs[Keys.FILTER_ISOLATE] ?: false,
+            proximityPopOutCards = prefs[Keys.PROXIMITY_POP_OUT_CARDS] ?: true,
+            enable3DGyroParallax = prefs[Keys.ENABLE_3D_GYRO_PARALLAX] ?: true,
+            show3DFloatingArches = prefs[Keys.SHOW_3D_FLOATING_ARCHES] ?: true,
             defaultStartReminderMinutes = (prefs[Keys.DEFAULT_START_REMINDER] ?: 15).takeIf { it >= 0 },
             defaultDeadlineReminderMinutes = (prefs[Keys.DEFAULT_DEADLINE_REMINDER] ?: 30).takeIf { it >= 0 },
             githubRepo = prefs[Keys.GITHUB_REPO]
@@ -92,9 +98,6 @@ class UserPreferencesRepository(context: Context) {
                     prefs[Keys.CURVE_STYLE] = WaveCurveStyle.ORGANIC_HILLS.name
                 }
                 prefs[Keys.DEFAULT_CURVE_MIGRATED_V52] = true
-            }
-            if (prefs[Keys.ORIENTATION_MODE] == "SPATIAL_3D") {
-                prefs[Keys.ORIENTATION_MODE] = TimelineOrientationMode.AUTO.name
             }
         }
     }
@@ -129,6 +132,18 @@ class UserPreferencesRepository(context: Context) {
 
     suspend fun setFilterIsolateCategory(isolate: Boolean) {
         dataStore.edit { it[Keys.FILTER_ISOLATE] = isolate }
+    }
+
+    suspend fun setProximityPopOutCards(enabled: Boolean) {
+        dataStore.edit { it[Keys.PROXIMITY_POP_OUT_CARDS] = enabled }
+    }
+
+    suspend fun setEnable3DGyroParallax(enabled: Boolean) {
+        dataStore.edit { it[Keys.ENABLE_3D_GYRO_PARALLAX] = enabled }
+    }
+
+    suspend fun setShow3DFloatingArches(enabled: Boolean) {
+        dataStore.edit { it[Keys.SHOW_3D_FLOATING_ARCHES] = enabled }
     }
 
     suspend fun setDefaultStartReminder(minutes: Int?) {

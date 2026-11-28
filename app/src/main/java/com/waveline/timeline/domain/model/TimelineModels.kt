@@ -95,3 +95,16 @@ data class TimelineStats(
     val urgentCount: Int = 0,
     val overdueCount: Int = 0
 )
+
+/**
+ * Structured jump request emitted by quick target locator, detail-sheet focus,
+ * notification deep-links, or paired-endpoint navigation pills.
+ */
+data class TimelineJumpRequest(
+    val requestId: Long,
+    val targetXDp: Float? = null,
+    val targetTaskId: Long? = null,
+    val targetNodeType: TimelineNodeType? = null,
+    val focusTask: Boolean = false,
+    val popCard: Boolean = true
+)

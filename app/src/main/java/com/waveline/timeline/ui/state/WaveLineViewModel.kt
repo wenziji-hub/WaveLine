@@ -15,7 +15,9 @@ import com.waveline.timeline.domain.model.TaskEditorDraft
 import com.waveline.timeline.domain.model.TaskUrgency
 import com.waveline.timeline.domain.model.ThemeMode
 import com.waveline.timeline.domain.model.TimeScale
+import com.waveline.timeline.domain.model.TimelineJumpRequest
 import com.waveline.timeline.domain.model.TimelineLayoutMode
+import com.waveline.timeline.domain.model.TimelineNodeType
 import com.waveline.timeline.domain.model.TimelineOrientationMode
 import com.waveline.timeline.domain.model.TimelineStats
 import com.waveline.timeline.domain.model.UrgencyCalculator
@@ -38,11 +40,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 enum class AppTab(val label: String) {
     TIMELINE("时间线"),
@@ -110,14 +115,60 @@ class WaveLineViewModel(
     private val _scrollToXSignal = MutableSharedFlow<Float>(extraBufferCapacity = 4)
     val scrollToXSignal: SharedFlow<Float> = _scrollToXSignal.asSharedFlow()
 
-    private val nowTickerFlow = flow {
+    private val jumpIdSeq = AtomicLong(1L)
+    private val _pendingJumpRequest = MutableStateFlow<TimelineJumpRequest?>(null)
+    val pendingJumpRequest: StateFlow<TimelineJumpRequest?> = _pendingJumpRequest.asStateFlow()
+
+    // Optimistic in-memory overrides so curve-style & 2D/3D switches respond on frame 0 without DataStore latency!
+    private val _optimisticCurveStyle = MutableStateFlow<WaveCurveStyle?>(null)
+    private val _optimisticOrientationMode = MutableStateFlow<TimelineOrientationMode?>(null)
+    private var last2DOrientationMode: TimelineOrientationMode = TimelineOrientationMode.AUTO
+
+    private data class LayoutAffectingPrefs(
+        val layoutMode: TimelineLayoutMode,
+        val timeScale: TimeScale,
+        val showCompletedOnTimeline: Boolean,
+        val filterIsolateCategory: Boolean
+    )
+
+    private data class BaseTimelineBundle(
+        val layout: WaveTimelineLayout,
+        val allTimelineTasks: List<TaskWithDetails>,
+        val selectedCategoryId: Long?,
+        val nowMillis: Long,
+        val stats: TimelineStats
+    )
+
+    // Minute-bucket aligned ticker: emits immediately then ONLY on actual minute rollover (0 wasted 15s rebuilds!)
+    private val nowMinuteFlow = flow {
         while (true) {
-            emit(System.currentTimeMillis())
-            delay(15_000L)
+            val now = System.currentTimeMillis()
+            emit(now)
+            val delayToNextMinute = (60_000L - (now % 60_000L)).coerceIn(1_000L, 60_000L)
+            delay(delayToNextMinute + 250L)
         }
     }
 
-    val preferences: StateFlow<UserPreferences> = preferencesRepository.preferencesFlow.stateIn(
+    val preferences: StateFlow<UserPreferences> = combine(
+        preferencesRepository.preferencesFlow,
+        _optimisticCurveStyle,
+        _optimisticOrientationMode
+    ) { persisted, optStyle, optOrientation ->
+        if (optStyle != null && persisted.curveStyle == optStyle) {
+            _optimisticCurveStyle.value = null
+        }
+        if (optOrientation != null && persisted.orientationMode == optOrientation) {
+            _optimisticOrientationMode.value = null
+        }
+        val effectiveOrientation = optOrientation ?: persisted.orientationMode
+        if (effectiveOrientation != TimelineOrientationMode.SPATIAL_3D) {
+            last2DOrientationMode = effectiveOrientation
+        }
+        persisted.copy(
+            curveStyle = optStyle ?: persisted.curveStyle,
+            orientationMode = effectiveOrientation
+        )
+    }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = UserPreferences()
@@ -141,29 +192,31 @@ class WaveLineViewModel(
         initialValue = emptyList()
     )
 
-    private val filterBundleFlow = combine(
-        _selectedCategoryId,
-        _focusedTaskId,
-        nowTickerFlow
-    ) { categoryId, focusedId, now ->
-        Triple(categoryId, focusedId, now)
-    }
+    private val layoutAffectingPrefsFlow = preferences.map { prefs ->
+        LayoutAffectingPrefs(
+            layoutMode = prefs.layoutMode,
+            timeScale = prefs.timeScale,
+            showCompletedOnTimeline = prefs.showCompletedOnTimeline,
+            filterIsolateCategory = prefs.filterIsolateCategory
+        )
+    }.distinctUntilChanged()
 
-    val timelineUiState: StateFlow<TimelineUiState> = combine(
+    // Heavy WaveLayoutEngine.buildLayout is STRICTLY decoupled from focusedTaskId, curveStyle & orientationMode!
+    private val baseTimelineFlow = combine(
         repository.timelineTasksFlow,
-        categories,
-        preferences,
-        filterBundleFlow
-    ) { tasks, categoryList, prefs, (selectedCatId, focusedId, nowMillis) ->
+        layoutAffectingPrefsFlow,
+        _selectedCategoryId,
+        nowMinuteFlow
+    ) { tasks, layoutPrefs, selectedCatId, nowMillis ->
         val layout = WaveLayoutEngine.buildLayout(
             tasks = tasks,
             nowMillis = nowMillis,
-            layoutMode = prefs.layoutMode,
-            timeScale = prefs.timeScale,
+            layoutMode = layoutPrefs.layoutMode,
+            timeScale = layoutPrefs.timeScale,
             selectedCategoryId = selectedCatId,
-            isolateCategory = prefs.filterIsolateCategory,
-            showCompleted = prefs.showCompletedOnTimeline,
-            focusedTaskId = focusedId
+            isolateCategory = layoutPrefs.filterIsolateCategory,
+            showCompleted = layoutPrefs.showCompletedOnTimeline,
+            focusedTaskId = null
         )
 
         val activeTasks = tasks.filter { !it.task.isCompleted }
@@ -175,22 +228,36 @@ class WaveLineViewModel(
             overdueCount = urgencies.count { it == TaskUrgency.OVERDUE }
         )
 
-        TimelineUiState(
+        BaseTimelineBundle(
             layout = layout,
             allTimelineTasks = tasks,
-            categories = categoryList,
             selectedCategoryId = selectedCatId,
-            focusedTaskId = focusedId,
             nowMillis = nowMillis,
-            stats = stats,
-            preferences = prefs
+            stats = stats
         )
     }.flowOn(Dispatchers.Default)
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = TimelineUiState()
+
+    val timelineUiState: StateFlow<TimelineUiState> = combine(
+        baseTimelineFlow,
+        categories,
+        preferences,
+        _focusedTaskId
+    ) { base, categoryList, prefs, focusedId ->
+        TimelineUiState(
+            layout = base.layout,
+            allTimelineTasks = base.allTimelineTasks,
+            categories = categoryList,
+            selectedCategoryId = base.selectedCategoryId,
+            focusedTaskId = focusedId,
+            nowMillis = base.nowMillis,
+            stats = base.stats,
+            preferences = prefs
         )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = TimelineUiState()
+    )
 
     init {
         viewModelScope.launch {
@@ -260,8 +327,8 @@ class WaveLineViewModel(
 
     fun openTaskFromDeepLink(taskId: Long) {
         _selectedTab.value = AppTab.TIMELINE
-        _focusedTaskId.value = taskId
         _detailTaskId.value = taskId
+        requestJumpToTask(taskId = taskId, focusTask = true, popCard = true)
     }
 
     fun requestScrollToNow() {
@@ -272,7 +339,78 @@ class WaveLineViewModel(
         if (focusTaskId != null) {
             _focusedTaskId.value = focusTaskId
         }
-        _scrollToXSignal.tryEmit(xDp)
+        _pendingJumpRequest.value = TimelineJumpRequest(
+            requestId = jumpIdSeq.incrementAndGet(),
+            targetXDp = xDp,
+            targetTaskId = focusTaskId,
+            focusTask = focusTaskId != null,
+            popCard = true
+        )
+    }
+
+    /**
+     * Structured jump from Target Locator Sheet, Detail Sheet "聚焦弧线", or notification deep-links:
+     * automatically clears conflicting category isolation or hidden-completed filters (even on cold start!)
+     * so the target is ALWAYS guaranteed visible on the timeline, jumps smoothly, and pops its time-block card.
+     */
+    fun requestJumpToTask(
+        taskId: Long,
+        nodeType: TimelineNodeType? = null,
+        focusTask: Boolean = false,
+        popCard: Boolean = true
+    ) {
+        _selectedTab.value = AppTab.TIMELINE
+        if (focusTask) {
+            _focusedTaskId.value = taskId
+        }
+        val state = timelineUiState.value
+        val target = state.allTimelineTasks.firstOrNull { it.task.id == taskId }
+        val prefs = preferences.value
+
+        fun clearConflictingFiltersIfNeeded(
+            item: TaskWithDetails,
+            currentPrefs: UserPreferences
+        ) {
+            var clearedFilterReason: String? = null
+            if (item.task.isCompleted && !currentPrefs.showCompletedOnTimeline) {
+                setShowCompleted(true)
+                clearedFilterReason = "已开启显示已完成事项以定位「${item.task.title}」"
+            }
+            val selectedCat = _selectedCategoryId.value
+            if (selectedCat != null && currentPrefs.filterIsolateCategory && item.task.categoryId != selectedCat) {
+                _selectedCategoryId.value = null
+                clearedFilterReason = "已取消分类隔离以定位「${item.task.title}」"
+            }
+            if (clearedFilterReason != null) {
+                _snackbarMessages.tryEmit(clearedFilterReason)
+            }
+        }
+
+        if (target != null) {
+            clearConflictingFiltersIfNeeded(target, prefs)
+        } else {
+            // Cold-start deep-link fallback: wait for Room & DataStore to emit and clear conflicting filters!
+            viewModelScope.launch {
+                val loadedTasks = repository.timelineTasksFlow.first { it.isNotEmpty() }
+                val loadedTarget = loadedTasks.firstOrNull { it.task.id == taskId } ?: return@launch
+                val loadedPrefs = preferencesRepository.preferencesFlow.first()
+                clearConflictingFiltersIfNeeded(loadedTarget, loadedPrefs)
+            }
+        }
+        _pendingJumpRequest.value = TimelineJumpRequest(
+            requestId = jumpIdSeq.incrementAndGet(),
+            targetXDp = null,
+            targetTaskId = taskId,
+            targetNodeType = nodeType,
+            focusTask = focusTask,
+            popCard = popCard
+        )
+    }
+
+    fun consumeJumpRequest(requestId: Long) {
+        if (_pendingJumpRequest.value?.requestId == requestId) {
+            _pendingJumpRequest.value = null
+        }
     }
 
     fun cacheTaskDraft(draft: TaskEditorDraft) {
@@ -426,11 +564,26 @@ class WaveLineViewModel(
     }
 
     fun setCurveStyle(style: WaveCurveStyle) {
+        _optimisticCurveStyle.value = style
         viewModelScope.launch { preferencesRepository.setCurveStyle(style) }
     }
 
     fun setOrientationMode(mode: TimelineOrientationMode) {
+        if (mode != TimelineOrientationMode.SPATIAL_3D) {
+            last2DOrientationMode = mode
+        }
+        _optimisticOrientationMode.value = mode
         viewModelScope.launch { preferencesRepository.setOrientationMode(mode) }
+    }
+
+    fun toggleSpatial3DMode() {
+        val current = preferences.value.orientationMode
+        val next = if (current == TimelineOrientationMode.SPATIAL_3D) {
+            last2DOrientationMode
+        } else {
+            TimelineOrientationMode.SPATIAL_3D
+        }
+        setOrientationMode(next)
     }
 
     fun setLayoutMode(mode: TimelineLayoutMode) {
@@ -447,6 +600,18 @@ class WaveLineViewModel(
 
     fun setFilterIsolate(isolate: Boolean) {
         viewModelScope.launch { preferencesRepository.setFilterIsolateCategory(isolate) }
+    }
+
+    fun setProximityPopOutCards(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setProximityPopOutCards(enabled) }
+    }
+
+    fun setEnable3DGyroParallax(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setEnable3DGyroParallax(enabled) }
+    }
+
+    fun setShow3DFloatingArches(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setShow3DFloatingArches(enabled) }
     }
 
     fun setDefaultStartReminder(minutes: Int?) {

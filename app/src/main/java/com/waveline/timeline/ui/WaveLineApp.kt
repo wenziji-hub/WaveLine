@@ -110,6 +110,7 @@ fun WaveLineApp(
     val newTaskDraft by viewModel.newTaskDraft.collectAsStateWithLifecycle()
     val editTaskDraft by viewModel.editTaskDraft.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val pendingJumpRequest by viewModel.pendingJumpRequest.collectAsStateWithLifecycle()
     val hasUpdateBadge = updateState is UpdateUiState.Available || updateState is UpdateUiState.ReadyToInstall
     val hasPendingNewDraft = newTaskDraft != null && selectedTab != AppTab.CATEGORIES
 
@@ -172,15 +173,24 @@ fun WaveLineApp(
                                 dismissPanelsSignal = dismissTimelinePanelsSignal,
                                 scrollToNowSignal = viewModel.scrollToNowSignal,
                                 scrollToXSignal = viewModel.scrollToXSignal,
+                                pendingJumpRequest = pendingJumpRequest,
+                                onConsumeJumpRequest = viewModel::consumeJumpRequest,
                                 onSelectCategory = viewModel::selectCategoryFilter,
                                 onToggleIsolateCategory = viewModel::setFilterIsolate,
                                 onSelectCurveStyle = viewModel::setCurveStyle,
                                 onSelectOrientationMode = viewModel::setOrientationMode,
+                                onToggleSpatial3D = viewModel::toggleSpatial3DMode,
                                 onToggleLayoutMode = viewModel::setLayoutMode,
                                 onSelectTimeScale = viewModel::setTimeScale,
                                 onToggleShowCompleted = viewModel::setShowCompleted,
+                                onToggleProximityPopOut = viewModel::setProximityPopOutCards,
+                                onToggle3DGyroParallax = viewModel::setEnable3DGyroParallax,
+                                onToggle3DFloatingArches = viewModel::setShow3DFloatingArches,
                                 onScrollToNow = viewModel::requestScrollToNow,
                                 onJumpToNode = viewModel::requestJumpToNode,
+                                onJumpToTask = { taskId, nodeType ->
+                                    viewModel.requestJumpToTask(taskId = taskId, nodeType = nodeType, focusTask = false, popCard = true)
+                                },
                                 onOpenTaskDetail = viewModel::openTaskDetail,
                                 onToggleFocusTask = viewModel::setFocusedTask,
                                 onClearFocusTask = { viewModel.setFocusedTask(null) },
@@ -234,6 +244,9 @@ fun WaveLineApp(
                                 onSelectOrientationMode = viewModel::setOrientationMode,
                                 onSelectLayoutMode = viewModel::setLayoutMode,
                                 onToggleShowCompleted = viewModel::setShowCompleted,
+                                onToggleProximityPopOut = viewModel::setProximityPopOutCards,
+                                onToggle3DFloatingArches = viewModel::setShow3DFloatingArches,
+                                onToggle3DGyroParallax = viewModel::setEnable3DGyroParallax,
                                 onSelectDefaultStartReminder = viewModel::setDefaultStartReminder,
                                 onSelectDefaultDeadlineReminder = viewModel::setDefaultDeadlineReminder,
                                 onSaveGithubRepo = viewModel::setGithubRepo,
@@ -456,9 +469,13 @@ fun WaveLineApp(
                 showTaskEditor = true
             },
             onFocusOnWave = {
-                viewModel.selectTab(AppTab.TIMELINE)
-                viewModel.setFocusedTask(detailItem.task.id)
                 viewModel.closeTaskDetail()
+                viewModel.requestJumpToTask(
+                    taskId = detailItem.task.id,
+                    nodeType = null,
+                    focusTask = true,
+                    popCard = true
+                )
             },
             onToggleComplete = {
                 viewModel.toggleTaskCompleted(detailItem.task.id, detailItem.task.isCompleted)

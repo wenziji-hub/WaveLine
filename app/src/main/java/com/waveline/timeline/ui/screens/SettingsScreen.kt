@@ -14,6 +14,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -86,6 +88,7 @@ import com.waveline.timeline.ui.theme.ThemePalettes
 import com.waveline.timeline.update.GitHubUpdateManager
 import com.waveline.timeline.update.UpdateUiState
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     preferences: UserPreferences,
@@ -97,6 +100,9 @@ fun SettingsScreen(
     onSelectOrientationMode: (TimelineOrientationMode) -> Unit,
     onSelectLayoutMode: (TimelineLayoutMode) -> Unit,
     onToggleShowCompleted: (Boolean) -> Unit,
+    onToggleProximityPopOut: (Boolean) -> Unit,
+    onToggle3DFloatingArches: (Boolean) -> Unit,
+    onToggle3DGyroParallax: (Boolean) -> Unit,
     onSelectDefaultStartReminder: (Int?) -> Unit,
     onSelectDefaultDeadlineReminder: (Int?) -> Unit,
     onSaveGithubRepo: (String) -> Unit,
@@ -536,15 +542,16 @@ fun SettingsScreen(
         SettingsSectionCard(title = "时间线偏好") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("曲线横竖屏模式", style = MaterialTheme.typography.titleSmall)
+                    Text("时间线视图模式", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "默认随手机方向自动切换：竖屏呈现上下流畅曲线，横屏展开宽阔水平曲线",
+                        "支持自动横竖屏 2D 曲线，以及全新「浮光 3D」立体浮雕时间舞台",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         TimelineOrientationMode.entries.forEach { mode ->
                             FilterChip(
@@ -554,6 +561,63 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("2D 时间块随动弹出", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "开启后滑入焦点区自动弹出圆润卡片，画面更通透且解锁超宽缩放展桥",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = preferences.proximityPopOutCards,
+                        onCheckedChange = onToggleProximityPopOut
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("3D 自适应玻璃光拱", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "根据焦点与缩放自适应升起 1–2 座不交叉透明 3D 彩虹拱桥（关闭则仅聚焦升起）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = preferences.show3DFloatingArches,
+                        onCheckedChange = onToggle3DFloatingArches
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("3D 陀螺仪微视差", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "手持微倾感受 ±3.5° 立体景深视差，后台自动关闭零耗电",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = preferences.enable3DGyroParallax,
+                        onCheckedChange = onToggle3DGyroParallax
+                    )
                 }
 
                 Row(

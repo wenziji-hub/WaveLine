@@ -36,15 +36,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FilterAlt
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.StayCurrentLandscape
 import androidx.compose.material.icons.rounded.StayCurrentPortrait
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -74,24 +78,33 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.waveline.timeline.domain.layout.TimelineNavigationEngine
 import com.waveline.timeline.domain.layout.WaveLayoutEngine
 import com.waveline.timeline.domain.model.TimeScale
+import com.waveline.timeline.domain.model.TimelineJumpRequest
 import com.waveline.timeline.domain.model.TimelineLayoutMode
 import com.waveline.timeline.domain.model.TimelineNodeType
 import com.waveline.timeline.domain.model.TimelineOrientationMode
 import com.waveline.timeline.domain.model.UrgencyCalculator
 import com.waveline.timeline.domain.model.WaveCurveStyle
 import com.waveline.timeline.domain.model.WaveSpanArcLayout
+import com.waveline.timeline.ui.components.Sculpted3DTimelineView
 import com.waveline.timeline.ui.components.SimultaneousClusterSheet
+import com.waveline.timeline.ui.components.TimelineLocatorSheet
 import com.waveline.timeline.ui.components.VerticalWaveTimelineView
 import com.waveline.timeline.ui.components.WaveTimelineView
 import com.waveline.timeline.ui.state.TimelineUiState
 import com.waveline.timeline.ui.theme.LocalWaveLineColors
 import kotlinx.coroutines.flow.SharedFlow
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
+
+private enum class ActiveTimelineSurface {
+    VERTICAL_2D,
+    HORIZONTAL_2D,
+    SCULPTED_3D
+}
 
 @Composable
 fun TimelineScreen(
@@ -100,15 +113,22 @@ fun TimelineScreen(
     dismissPanelsSignal: Int,
     scrollToNowSignal: SharedFlow<Unit>,
     scrollToXSignal: SharedFlow<Float>,
+    pendingJumpRequest: TimelineJumpRequest?,
+    onConsumeJumpRequest: (Long) -> Unit,
     onSelectCategory: (Long?) -> Unit,
     onToggleIsolateCategory: (Boolean) -> Unit,
     onSelectCurveStyle: (WaveCurveStyle) -> Unit,
     onSelectOrientationMode: (TimelineOrientationMode) -> Unit,
+    onToggleSpatial3D: () -> Unit,
     onToggleLayoutMode: (TimelineLayoutMode) -> Unit,
     onSelectTimeScale: (TimeScale) -> Unit,
     onToggleShowCompleted: (Boolean) -> Unit,
+    onToggleProximityPopOut: (Boolean) -> Unit,
+    onToggle3DGyroParallax: (Boolean) -> Unit,
+    onToggle3DFloatingArches: (Boolean) -> Unit,
     onScrollToNow: () -> Unit,
     onJumpToNode: (Float, Long?) -> Unit,
+    onJumpToTask: (Long, TimelineNodeType?) -> Unit,
     onOpenTaskDetail: (Long) -> Unit,
     onToggleFocusTask: (Long) -> Unit,
     onClearFocusTask: () -> Unit,
@@ -118,10 +138,23 @@ fun TimelineScreen(
 ) {
     val waveColors = LocalWaveLineColors.current
     val prefs = uiState.preferences
+    val zoneId = remember { ZoneId.systemDefault() }
 
     var showStylePicker by remember { mutableStateOf(false) }
     var showViewControls by remember { mutableStateOf(false) }
+    var showLocatorSheet by remember { mutableStateOf(false) }
     var activeClusterMinuteBucket by remember { mutableStateOf<Long?>(null) }
+
+    val todayDate = remember(Math.floorDiv(uiState.nowMillis, 60_000L), zoneId) {
+        Instant.ofEpochMilli(uiState.nowMillis).atZone(zoneId).toLocalDate()
+    }
+    var focalEpochDay by remember { mutableStateOf<Long?>(null) }
+    val activeHeaderDate = remember(focalEpochDay, todayDate) {
+        focalEpochDay?.let { LocalDate.ofEpochDay(it) } ?: todayDate
+    }
+    val headerDateLabel = remember(activeHeaderDate, todayDate) {
+        TimelineNavigationEngine.formatHeaderDateLabel(activeHeaderDate, todayDate)
+    }
 
     val dismissPanels = {
         showStylePicker = false
@@ -130,7 +163,6 @@ fun TimelineScreen(
     val hasOpenPanel by rememberUpdatedState(showStylePicker || showViewControls)
     val latestDismissPanels by rememberUpdatedState(dismissPanels)
 
-    // Auto-retract open Curve Style / View panels when user interacts with bottom dock, FAB, etc.
     LaunchedEffect(dismissPanelsSignal) {
         if (dismissPanelsSignal > 0) {
             dismissPanels()
@@ -141,16 +173,13 @@ fun TimelineScreen(
         dismissPanels()
     }
 
-    val useVerticalAxis = when (prefs.orientationMode) {
-        TimelineOrientationMode.VERTICAL -> true
-        TimelineOrientationMode.HORIZONTAL -> false
-        TimelineOrientationMode.AUTO -> !isDeviceLandscape
+    val activeSurface = when (prefs.orientationMode) {
+        TimelineOrientationMode.SPATIAL_3D -> ActiveTimelineSurface.SCULPTED_3D
+        TimelineOrientationMode.VERTICAL -> ActiveTimelineSurface.VERTICAL_2D
+        TimelineOrientationMode.HORIZONTAL -> ActiveTimelineSurface.HORIZONTAL_2D
+        TimelineOrientationMode.AUTO -> if (!isDeviceLandscape) ActiveTimelineSurface.VERTICAL_2D else ActiveTimelineSurface.HORIZONTAL_2D
     }
-
-    val todayShort = remember(uiState.nowMillis) {
-        val z = Instant.ofEpochMilli(uiState.nowMillis).atZone(ZoneId.systemDefault())
-        z.format(DateTimeFormatter.ofPattern("M/d", Locale.CHINA))
-    }
+    val is3DActive = activeSurface == ActiveTimelineSurface.SCULPTED_3D
 
     val activeClusterColumn = remember(activeClusterMinuteBucket, uiState.layout.timeColumns) {
         val targetBucket = activeClusterMinuteBucket ?: return@remember null
@@ -170,12 +199,12 @@ fun TimelineScreen(
             .background(waveColors.canvasBackgroundTop)
             .statusBarsPadding()
     ) {
-        // 1. Adaptive Top Bar (Steady height — floating dropdown panels below never cause layout jump!)
+        // 1. Adaptive Top Bar (Steady height — unified dynamic scroll-date next to「曲流」in Portrait, Landscape & 3D!)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    horizontal = if (isDeviceLandscape) 10.dp else 16.dp,
+                    horizontal = if (isDeviceLandscape) 10.dp else 14.dp,
                     vertical = if (isDeviceLandscape) 4.dp else 5.dp
                 ),
             verticalArrangement = Arrangement.spacedBy(if (isDeviceLandscape) 4.dp else 5.dp)
@@ -201,6 +230,15 @@ fun TimelineScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Black,
                             color = MaterialTheme.colorScheme.onBackground
+                        )
+                        DynamicScrollDatePill(
+                            epochDay = activeHeaderDate.toEpochDay(),
+                            label = headerDateLabel,
+                            isToday = activeHeaderDate == todayDate,
+                            onClick = {
+                                dismissPanels()
+                                showLocatorSheet = true
+                            }
                         )
                         if (uiState.stats.overdueCount > 0) {
                             TinyAlertBadge("逾期 ${uiState.stats.overdueCount}", waveColors.overdueColor)
@@ -246,6 +284,7 @@ fun TimelineScreen(
 
                     TopActionPillGroup(
                         curveStyle = prefs.curveStyle,
+                        is3DActive = is3DActive,
                         showStylePicker = showStylePicker,
                         showViewControls = showViewControls,
                         onToggleStylePicker = {
@@ -255,6 +294,10 @@ fun TimelineScreen(
                         onScrollToNow = {
                             dismissPanels()
                             onScrollToNow()
+                        },
+                        onToggle3D = {
+                            dismissPanels()
+                            onToggleSpatial3D()
                         },
                         onToggleViewControls = {
                             showViewControls = !showViewControls
@@ -270,7 +313,7 @@ fun TimelineScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
                             .weight(1f)
                             .pointerInput(Unit) {
@@ -282,26 +325,26 @@ fun TimelineScreen(
                     ) {
                         Text(
                             text = "曲流",
-                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
+                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp),
                             fontWeight = FontWeight.Black,
-                            color = MaterialTheme.colorScheme.onBackground
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            softWrap = false
                         )
-                        Text(
-                            text = todayShort,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        DynamicScrollDatePill(
+                            epochDay = activeHeaderDate.toEpochDay(),
+                            label = headerDateLabel,
+                            isToday = activeHeaderDate == todayDate,
+                            onClick = {
+                                dismissPanels()
+                                showLocatorSheet = true
+                            }
                         )
-                        if (uiState.stats.overdueCount > 0) {
-                            TinyAlertBadge("逾期 ${uiState.stats.overdueCount}", waveColors.overdueColor)
-                        } else if (uiState.stats.urgentCount > 0) {
-                            TinyAlertBadge("紧急 ${uiState.stats.urgentCount}", waveColors.deadlineNodeColor)
-                        } else if (uiState.stats.inProgressCount > 0) {
-                            TinyAlertBadge("进行中 ${uiState.stats.inProgressCount}", waveColors.inProgressColor)
-                        }
                     }
 
                     TopActionPillGroup(
                         curveStyle = prefs.curveStyle,
+                        is3DActive = is3DActive,
                         showStylePicker = showStylePicker,
                         showViewControls = showViewControls,
                         onToggleStylePicker = {
@@ -312,6 +355,10 @@ fun TimelineScreen(
                             dismissPanels()
                             onScrollToNow()
                         },
+                        onToggle3D = {
+                            dismissPanels()
+                            onToggleSpatial3D()
+                        },
                         onToggleViewControls = {
                             showViewControls = !showViewControls
                             if (showViewControls) showStylePicker = false
@@ -319,7 +366,7 @@ fun TimelineScreen(
                     )
                 }
 
-                // Portrait borderless category rail (auto-retract panels on touch/scroll/select)
+                // Portrait borderless category rail + compact overdue/urgent alert badge (frees top-bar width on 360dp screens!)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -333,6 +380,11 @@ fun TimelineScreen(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (uiState.stats.overdueCount > 0) {
+                        TinyAlertBadge("逾期 ${uiState.stats.overdueCount}", waveColors.overdueColor)
+                    } else if (uiState.stats.urgentCount > 0) {
+                        TinyAlertBadge("紧急 ${uiState.stats.urgentCount}", waveColors.deadlineNodeColor)
+                    }
                     EditorialCategoryTab(
                         selected = uiState.selectedCategoryId == null,
                         label = "全部",
@@ -387,9 +439,7 @@ fun TimelineScreen(
             }
         }
 
-        // 2. Main Stage Box: Floating Settings Panels live ABOVE the timeline without causing vertical reflow!
-        //    Touching, scrolling, pinching, or tapping ANYWHERE on the timeline immediately auto-retracts the panel
-        //    on PointerEventPass.Initial WITHOUT blocking or stealing the scroll/tap gesture!
+        // 2. Main Stage Box: Floating Focus Pill & Floating Settings Panels live ABOVE the timeline -> 0px reflow on focus!
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -405,11 +455,11 @@ fun TimelineScreen(
                         }
                     }
             ) {
-                // Sleek Single-Row Long-Horizon Capsule Strip (compact ~34dp height)
+                // Sleek Single-Row Long-Horizon Capsule Strip (hidden in 3D & compact landscape)
                 val activeLongSpans = remember(uiState.layout.spanArcs) {
                     uiState.layout.spanArcs.filter { it.isLongSpan && !it.isCompleted }
                 }
-                AnimatedVisibility(visible = activeLongSpans.isNotEmpty() && !isDeviceLandscape) {
+                AnimatedVisibility(visible = activeLongSpans.isNotEmpty() && !isDeviceLandscape && !is3DActive) {
                     LongSpanHorizonStrip(
                         longSpans = activeLongSpans,
                         nowMillis = uiState.nowMillis,
@@ -429,46 +479,7 @@ fun TimelineScreen(
                     )
                 }
 
-                // Focused task indicator banner
-                AnimatedVisibility(visible = uiState.focusedTaskId != null) {
-                    val focusedTitle = uiState.allTimelineTasks
-                        .firstOrNull { it.task.id == uiState.focusedTaskId }
-                        ?.task?.title
-                        ?: "已选事项"
-
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                dismissPanels()
-                                onClearFocusTask()
-                            }
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "聚焦星桥：「$focusedTitle」 · 点击恢复全局",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "退出聚焦",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Kinetic Wave Stage
+                // Kinetic Wave / 3D Stage (steady viewport height — NEVER shifts on focus toggle!)
                 if (uiState.layout.nodes.isEmpty()) {
                     Box(
                         modifier = Modifier
@@ -525,48 +536,129 @@ fun TimelineScreen(
                     }
                 } else {
                     AnimatedContent(
-                        targetState = useVerticalAxis,
-                        transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(180)) },
-                        label = "timeline_axis_switch",
+                        targetState = activeSurface,
+                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
+                        label = "timeline_surface_switch",
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                    ) { isVertical ->
-                        if (isVertical) {
-                            VerticalWaveTimelineView(
-                                layout = uiState.layout,
-                                curveStyle = prefs.curveStyle,
-                                nowMillis = uiState.nowMillis,
-                                focusedTaskId = uiState.focusedTaskId,
-                                scrollToNowSignal = scrollToNowSignal,
-                                scrollToXSignal = scrollToXSignal,
-                                onNodeClick = onOpenTaskDetail,
-                                onNodeFocusToggle = onToggleFocusTask,
-                                onJumpToNode = onJumpToNode,
-                                onToggleComplete = onToggleTaskComplete,
-                                onOpenSimultaneousCluster = { col ->
-                                    activeClusterMinuteBucket = Math.floorDiv(col.timestampMillis, 60_000L)
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            WaveTimelineView(
-                                layout = uiState.layout,
-                                curveStyle = prefs.curveStyle,
-                                nowMillis = uiState.nowMillis,
-                                focusedTaskId = uiState.focusedTaskId,
-                                scrollToNowSignal = scrollToNowSignal,
-                                scrollToXSignal = scrollToXSignal,
-                                onNodeClick = onOpenTaskDetail,
-                                onNodeFocusToggle = onToggleFocusTask,
-                                onJumpToNode = onJumpToNode,
-                                onToggleComplete = onToggleTaskComplete,
-                                onOpenSimultaneousCluster = { col ->
-                                    activeClusterMinuteBucket = Math.floorDiv(col.timestampMillis, 60_000L)
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
+                    ) { surface ->
+                        when (surface) {
+                            ActiveTimelineSurface.SCULPTED_3D -> {
+                                Sculpted3DTimelineView(
+                                    layout = uiState.layout,
+                                    curveStyle = prefs.curveStyle,
+                                    nowMillis = uiState.nowMillis,
+                                    focusedTaskId = uiState.focusedTaskId,
+                                    enableGyroParallax = prefs.enable3DGyroParallax,
+                                    showFloatingArches = prefs.show3DFloatingArches,
+                                    scrollToNowSignal = scrollToNowSignal,
+                                    pendingJumpRequest = pendingJumpRequest,
+                                    onConsumeJumpRequest = onConsumeJumpRequest,
+                                    onFocalEpochDayChanged = { focalEpochDay = it },
+                                    onNodeClick = onOpenTaskDetail,
+                                    onNodeFocusToggle = onToggleFocusTask,
+                                    onJumpToNode = onJumpToNode,
+                                    onToggleComplete = onToggleTaskComplete,
+                                    onOpenSimultaneousCluster = { col ->
+                                        activeClusterMinuteBucket = Math.floorDiv(col.timestampMillis, 60_000L)
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            ActiveTimelineSurface.VERTICAL_2D -> {
+                                VerticalWaveTimelineView(
+                                    layout = uiState.layout,
+                                    curveStyle = prefs.curveStyle,
+                                    nowMillis = uiState.nowMillis,
+                                    focusedTaskId = uiState.focusedTaskId,
+                                    proximityPopOutCards = prefs.proximityPopOutCards,
+                                    scrollToNowSignal = scrollToNowSignal,
+                                    scrollToXSignal = scrollToXSignal,
+                                    pendingJumpRequest = pendingJumpRequest,
+                                    onConsumeJumpRequest = onConsumeJumpRequest,
+                                    onFocalEpochDayChanged = { focalEpochDay = it },
+                                    onNodeClick = onOpenTaskDetail,
+                                    onNodeFocusToggle = onToggleFocusTask,
+                                    onJumpToNode = onJumpToNode,
+                                    onToggleComplete = onToggleTaskComplete,
+                                    onOpenSimultaneousCluster = { col ->
+                                        activeClusterMinuteBucket = Math.floorDiv(col.timestampMillis, 60_000L)
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            ActiveTimelineSurface.HORIZONTAL_2D -> {
+                                WaveTimelineView(
+                                    layout = uiState.layout,
+                                    curveStyle = prefs.curveStyle,
+                                    nowMillis = uiState.nowMillis,
+                                    focusedTaskId = uiState.focusedTaskId,
+                                    proximityPopOutCards = prefs.proximityPopOutCards,
+                                    scrollToNowSignal = scrollToNowSignal,
+                                    scrollToXSignal = scrollToXSignal,
+                                    pendingJumpRequest = pendingJumpRequest,
+                                    onConsumeJumpRequest = onConsumeJumpRequest,
+                                    onFocalEpochDayChanged = { focalEpochDay = it },
+                                    onNodeClick = onOpenTaskDetail,
+                                    onNodeFocusToggle = onToggleFocusTask,
+                                    onJumpToNode = onJumpToNode,
+                                    onToggleComplete = onToggleTaskComplete,
+                                    onOpenSimultaneousCluster = { col ->
+                                        activeClusterMinuteBucket = Math.floorDiv(col.timestampMillis, 60_000L)
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
+                    }
+                }
+            }
+
+            // FLOATING Overlay Focus Capsule (0px stage height reflow -> eliminates focus stutter & scroll cancellation!)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = uiState.focusedTaskId != null && !showStylePicker && !showViewControls,
+                enter = slideInVertically(tween(180)) { -it } + fadeIn(tween(150)),
+                exit = slideOutVertically(tween(140)) { -it } + fadeOut(tween(120)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp, start = 16.dp, end = 16.dp)
+            ) {
+                val focusedTitle = uiState.allTimelineTasks
+                    .firstOrNull { it.task.id == uiState.focusedTaskId }
+                    ?.task?.title
+                    ?: "已选事项"
+
+                Surface(
+                    onClick = {
+                        dismissPanels()
+                        onClearFocusTask()
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    shadowElevation = 6.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "聚焦：「$focusedTitle」 · 点此退出",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 240.dp)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "退出聚焦",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(14.dp)
+                        )
                     }
                 }
             }
@@ -692,10 +784,10 @@ fun TimelineScreen(
                             )
                         }
 
-                        // Orientation Mode Selector: Auto / Vertical / Horizontal
+                        // Orientation Mode Selector: Auto / Vertical / Horizontal / 3D (shortLabel prevents narrow-screen clipping!)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             TimelineOrientationMode.entries.forEach { mode ->
@@ -704,6 +796,7 @@ fun TimelineScreen(
                                     TimelineOrientationMode.AUTO -> Icons.Rounded.ScreenRotation
                                     TimelineOrientationMode.VERTICAL -> Icons.Rounded.StayCurrentPortrait
                                     TimelineOrientationMode.HORIZONTAL -> Icons.Rounded.StayCurrentLandscape
+                                    TimelineOrientationMode.SPATIAL_3D -> Icons.Rounded.ViewInAr
                                 }
                                 Surface(
                                     onClick = { onSelectOrientationMode(mode) },
@@ -722,17 +815,17 @@ fun TimelineScreen(
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.Center,
-                                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 6.dp)
+                                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp)
                                     ) {
                                         Icon(
                                             imageVector = icon,
                                             contentDescription = null,
                                             tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(14.dp)
+                                            modifier = Modifier.size(13.dp)
                                         )
-                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Spacer(modifier = Modifier.width(3.dp))
                                         Text(
-                                            text = mode.label,
+                                            text = mode.shortLabel,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                             color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -740,6 +833,104 @@ fun TimelineScreen(
                                             softWrap = false
                                         )
                                     }
+                                }
+                            }
+                        }
+
+                        // Card Pop-Out toggle (2D) OR 3D Arch / Gyro toggles (3D)
+                        if (is3DActive) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    onClick = { onToggle3DFloatingArches(!prefs.show3DFloatingArches) },
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = if (prefs.show3DFloatingArches) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                    },
+                                    border = BorderStroke(1.dp, if (prefs.show3DFloatingArches) MaterialTheme.colorScheme.primary else Color.Transparent),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 6.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = if (prefs.show3DFloatingArches) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(13.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = if (prefs.show3DFloatingArches) "3D光拱：自适应" else "3D光拱：仅聚焦",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (prefs.show3DFloatingArches) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    onClick = { onToggle3DGyroParallax(!prefs.enable3DGyroParallax) },
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = if (prefs.enable3DGyroParallax) {
+                                        waveColors.startNodeColor.copy(alpha = 0.14f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                    },
+                                    border = BorderStroke(1.dp, if (prefs.enable3DGyroParallax) waveColors.startNodeColor else Color.Transparent),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                        modifier = Modifier.padding(vertical = 7.dp, horizontal = 6.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.ScreenRotation, contentDescription = null, tint = if (prefs.enable3DGyroParallax) waveColors.startNodeColor else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(13.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = if (prefs.enable3DGyroParallax) "陀螺仪视差：开" else "陀螺仪视差：关",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (prefs.enable3DGyroParallax) waveColors.startNodeColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Surface(
+                                onClick = { onToggleProximityPopOut(!prefs.proximityPopOutCards) },
+                                shape = RoundedCornerShape(11.dp),
+                                color = if (prefs.proximityPopOutCards) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (prefs.proximityPopOutCards) MaterialTheme.colorScheme.primary else Color.Transparent
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(vertical = 7.dp, horizontal = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Layers,
+                                        contentDescription = null,
+                                        tint = if (prefs.proximityPopOutCards) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = if (prefs.proximityPopOutCards) "时间块卡片：随动弹出（推荐）" else "时间块卡片：全部常驻展开",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (prefs.proximityPopOutCards) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
@@ -871,21 +1062,95 @@ fun TimelineScreen(
             onToggleComplete = onToggleTaskComplete
         )
     }
+
+    // Quick Target Locator Sheet (opened by clicking top-left dynamic date capsule!)
+    if (showLocatorSheet) {
+        TimelineLocatorSheet(
+            tasks = uiState.allTimelineTasks,
+            nowMillis = uiState.nowMillis,
+            onDismiss = { showLocatorSheet = false },
+            onJumpToNow = onScrollToNow,
+            onJumpToTask = onJumpToTask
+        )
+    }
+}
+
+/**
+ * Clickable top-left scroll-synced date capsule beside「曲流」:
+ * - Zero recomposition within the same day (distinctUntilChanged on focalEpochDay)
+ * - Smooth directional vertical text slide on cross-day transitions
+ * - Tapping opens the Quick Target Locator Sheet!
+ */
+@Composable
+private fun DynamicScrollDatePill(
+    epochDay: Long,
+    label: String,
+    isToday: Boolean,
+    onClick: () -> Unit
+) {
+    val waveColors = LocalWaveLineColors.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = if (isToday) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)
+        } else {
+            waveColors.cardSurface.copy(alpha = 0.84f)
+        },
+        border = BorderStroke(
+            0.8.dp,
+            if (isToday) MaterialTheme.colorScheme.primary.copy(alpha = 0.34f) else waveColors.cardBorder.copy(alpha = 0.72f)
+        )
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+        ) {
+            AnimatedContent(
+                targetState = epochDay to label,
+                transitionSpec = {
+                    val forward = targetState.first >= initialState.first
+                    val enter = slideInVertically(tween(180)) { if (forward) it / 2 else -it / 2 } + fadeIn(tween(150))
+                    val exit = slideOutVertically(tween(140)) { if (forward) -it / 2 else it / 2 } + fadeOut(tween(120))
+                    enter togetherWith exit
+                },
+                label = "dynamic_header_date"
+            ) { (_, text) ->
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = "快速定位任务",
+                tint = if (isToday) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(11.dp)
+            )
+        }
+    }
 }
 
 @Composable
 private fun TopActionPillGroup(
     curveStyle: WaveCurveStyle,
+    is3DActive: Boolean,
     showStylePicker: Boolean,
     showViewControls: Boolean,
     onToggleStylePicker: () -> Unit,
     onScrollToNow: () -> Unit,
+    onToggle3D: () -> Unit,
     onToggleViewControls: () -> Unit
 ) {
     val waveColors = LocalWaveLineColors.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Surface(
             onClick = onToggleStylePicker,
@@ -898,8 +1163,8 @@ private fun TopActionPillGroup(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.5.dp)
             ) {
                 MiniCurveGlyph(
                     style = curveStyle,
@@ -907,9 +1172,11 @@ private fun TopActionPillGroup(
                 )
                 Text(
                     text = curveStyle.displayName,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     fontWeight = FontWeight.Bold,
-                    color = if (showStylePicker) waveColors.dockActiveFg else MaterialTheme.colorScheme.onSurface
+                    color = if (showStylePicker) waveColors.dockActiveFg else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -917,24 +1184,58 @@ private fun TopActionPillGroup(
         Surface(
             onClick = onScrollToNow,
             shape = RoundedCornerShape(999.dp),
-            color = waveColors.nowBeaconColor.copy(alpha = 0.12f)
+            color = waveColors.nowBeaconColor.copy(alpha = 0.14f)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.5.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MyLocation,
                     contentDescription = "回到此刻",
                     tint = waveColors.nowBeaconColor,
-                    modifier = Modifier.size(12.dp)
+                    modifier = Modifier.size(11.dp)
                 )
                 Text(
                     text = "此刻",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     fontWeight = FontWeight.Bold,
-                    color = waveColors.nowBeaconColor
+                    color = waveColors.nowBeaconColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        // Direct 1-tap 2D ↔ 3D「浮光时台」toggle (matching Concept A top pill!)
+        Surface(
+            onClick = onToggle3D,
+            shape = RoundedCornerShape(999.dp),
+            color = if (is3DActive) waveColors.dockSurface else waveColors.cardSurface.copy(alpha = 0.88f),
+            border = BorderStroke(
+                1.dp,
+                if (is3DActive) waveColors.nowBeaconColor.copy(alpha = 0.80f) else waveColors.cardBorder.copy(alpha = 0.8f)
+            )
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ViewInAr,
+                    contentDescription = if (is3DActive) "切换回2D" else "进入3D浮光时台",
+                    tint = if (is3DActive) waveColors.dockActionBg else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(11.5.dp)
+                )
+                Text(
+                    text = "3D",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontFamily = FontFamily.Monospace),
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (is3DActive) waveColors.dockActiveFg else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -948,22 +1249,15 @@ private fun TopActionPillGroup(
                 if (showViewControls) MaterialTheme.colorScheme.primary.copy(alpha = 0.75f) else waveColors.cardBorder.copy(alpha = 0.8f)
             )
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.5.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Tune,
                     contentDescription = "视图控制",
                     tint = if (showViewControls) waveColors.dockActiveFg else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(13.dp)
-                )
-                Text(
-                    text = "视图",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (showViewControls) waveColors.dockActiveFg else MaterialTheme.colorScheme.onSurface
+                    modifier = Modifier.size(13.5.dp)
                 )
             }
         }

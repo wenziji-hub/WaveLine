@@ -30,7 +30,8 @@ enum class WaveCurveStyle(
 enum class TimelineOrientationMode(val label: String, val shortLabel: String) {
     AUTO("随屏幕旋转", "自动"),
     VERTICAL("竖屏曲线", "竖向"),
-    HORIZONTAL("横屏曲线", "横向")
+    HORIZONTAL("横屏曲线", "横向"),
+    SPATIAL_3D("浮光 3D", "3D")
 }
 
 enum class TimelineLayoutMode(val label: String) {
@@ -53,6 +54,9 @@ data class UserPreferences(
     val timeScale: TimeScale = TimeScale.DAY,
     val showCompletedOnTimeline: Boolean = true,
     val filterIsolateCategory: Boolean = false,
+    val proximityPopOutCards: Boolean = true,
+    val enable3DGyroParallax: Boolean = true,
+    val show3DFloatingArches: Boolean = true,
     val defaultStartReminderMinutes: Int? = 15,
     val defaultDeadlineReminderMinutes: Int? = 30,
     val githubRepo: String = "wenziji-hub/WaveLine",
