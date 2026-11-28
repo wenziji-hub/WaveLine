@@ -284,7 +284,7 @@ object WaveLayoutEngine {
             timeScale = timeScale
         )
 
-        val spanArcs = buildSpanArcs(positioned.nodes, nowMillis)
+        val spanArcs = buildSpanArcs(positioned.nodes, nowMillis, focusedTaskId)
         val dayMarkers = buildDayMarkers(positioned.columns, nowMillis, zoneId)
         val lastNodeX = positioned.columns.maxOf { it.xDp }
         val totalWidthDp = max(lastNodeX, nowXDp) + DEFAULT_END_PADDING_DP
@@ -511,7 +511,8 @@ object WaveLayoutEngine {
 
     private fun buildSpanArcs(
         positionedNodes: List<WaveNodeLayout>,
-        nowMillis: Long
+        nowMillis: Long,
+        focusedTaskId: Long? = null
     ): List<WaveSpanArcLayout> {
         val grouped = positionedNodes.groupBy { it.taskWithDetails.task.id }
         val unsortedSpans = mutableListOf<WaveSpanArcLayout>()
@@ -581,28 +582,56 @@ object WaveLayoutEngine {
             }
         }
 
-        // Prime Star Bridge lanes ONLY for short/medium spans so multi-week tasks never crowd daily bridges
+        // Prime mountain-wave lanes ONLY for short/medium spans, capped at 3 crisp visible parallel lanes (0, 1, 2)
+        // assigned by task priority (focused -> in-progress -> imminent/upcoming -> expired -> completed) so 4th+
+        // overlapping lower-priority tasks fold cleanly into the base spine instead of creating a 6-lane noodle wall!
+        fun waveLanePriority(span: WaveSpanArcLayout): Int {
+            val task = span.taskWithDetails.task
+            val deadline = task.deadlineMillis
+            val isExpired = !task.isCompleted && deadline != null && nowMillis > deadline
+            return when {
+                focusedTaskId != null && span.taskId == focusedTaskId -> 0
+                span.isInProgress && !span.isCompleted -> 1
+                !span.isCompleted && !isExpired -> 2
+                !span.isCompleted && isExpired -> 3
+                span.isCompleted -> 4
+                else -> 5
+            }
+        }
+
         val regularSpans = unsortedSpans.filter { !it.isLongSpan }
-            .sortedWith(compareBy<WaveSpanArcLayout>({ it.startXDp }, { it.endXDp }, { it.taskId }))
+            .sortedWith(
+                compareBy<WaveSpanArcLayout>(
+                    { waveLanePriority(it) },
+                    { it.startXDp },
+                    { it.endXDp },
+                    { it.taskId }
+                )
+            )
         val longSpans = unsortedSpans.filter { it.isLongSpan }
             .sortedWith(compareBy<WaveSpanArcLayout>({ it.startXDp }, { it.endXDp }, { it.taskId }))
 
-        val laneEndXs = mutableListOf<Float>()
+        val maxVisibleWaveLanes = 3
+        val laneIntervals = Array(maxVisibleWaveLanes) { mutableListOf<Pair<Float, Float>>() }
         val lanedRegular = regularSpans.map { span ->
             var assignedLane = -1
-            for (lane in laneEndXs.indices) {
-                if (laneEndXs[lane] <= span.startXDp - 12f) {
+            for (lane in 0 until maxVisibleWaveLanes) {
+                val collides = laneIntervals[lane].any { (s, e) ->
+                    s < span.endXDp + 12f && span.startXDp < e + 12f
+                }
+                if (!collides) {
                     assignedLane = lane
-                    laneEndXs[lane] = span.endXDp
+                    laneIntervals[lane].add(span.startXDp to span.endXDp)
                     break
                 }
             }
-            if (assignedLane == -1) {
-                assignedLane = laneEndXs.size
-                laneEndXs.add(span.endXDp)
+            if (assignedLane >= 0) {
+                span.copy(laneIndex = assignedLane, isOverflowFolded = false)
+            } else {
+                // 4th+ overlapping lower-priority track folds softly onto center base spine
+                span.copy(laneIndex = 0, isOverflowFolded = true)
             }
-            span.copy(laneIndex = assignedLane)
-        }
+        }.sortedWith(compareBy<WaveSpanArcLayout>({ it.startXDp }, { it.endXDp }, { it.taskId }))
 
         // Planar 2-Page Book Embedding + Bottom-Up Concentric Tiering -> eliminates Star Bridge crossings!
         val planarRegular = StarBridgeGeometry.assignPlanarSidesAndTiers(

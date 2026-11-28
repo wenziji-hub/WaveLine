@@ -1491,4 +1491,275 @@ class StarBridgeGeometryTest {
             assertTrue("Parallel mountain track should hug tightly (<= 7.8dp) without detaching at x=$xDp, got ${verticalGapDp}dp", verticalGapDp in 6.5f..7.8f)
         }
     }
+
+    @Test
+    fun maxTwoInnerLayersRule_capsDeepNestedChainAndSideBySidePairs_keepingTopmostAndBottommost() {
+        val d = 3.0f
+        val centerY = 300f * d
+        val evalWave: (Float) -> Float = { centerY }
+        fun mkTask(id: Long, title: String, sOffH: Long, eOffH: Long) = TaskWithDetails(
+            TimelineTaskEntity(id, title, categoryId = 1L, startTimeMillis = baseNow + sOffH * hourMs, deadlineMillis = baseNow + eOffH * hourMs),
+            workCat
+        )
+        fun mkArc(id: Long, title: String, sx: Float, ex: Float, tier: Int, sOffH: Long = 0, eOffH: Long = 4) =
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(
+                taskId = id,
+                taskWithDetails = mkTask(id, title, sOffH, eOffH),
+                startXDp = sx,
+                endXDp = ex,
+                categoryColorHex = 0xFF38BDF8L,
+                laneIndex = tier % 3,
+                isInProgress = sOffH <= 0 && eOffH > 0,
+                progressFraction = 0.5f,
+                isDimmed = false,
+                isCompleted = false,
+                bridgeSide = BridgeSide.UPPER,
+                concentricTier = tier
+            )
+
+        // Subtest A: 4-deep nested chain P3 ⊃ P2 ⊃ P1 ⊃ P0 on UPPER sky -> innerCount(P3) MUST be <= 2,
+        // keeping topmost umbrella P3 (id=4) AND bottommost anchor P0 (id=1), demoting middle sandwich layer(s)!
+        val chainArcs = listOf(
+            mkArc(1L, "最底层P0", 140f, 320f, tier = 0, sOffH = 0, eOffH = 2),
+            mkArc(2L, "中层P1", 100f, 420f, tier = 1, sOffH = -1, eOffH = 3),
+            mkArc(3L, "中层P2", 40f, 520f, tier = 2, sOffH = -1, eOffH = 4),
+            mkArc(4L, "最顶层P3", 0f, 620f, tier = 3, sOffH = -2, eOffH = 5)
+        )
+        val chainResolved = StarBridgeGeometry.resolveHorizontalRegularBridges(
+            regularArcs = chainArcs,
+            startPoints = chainArcs.associate { it.taskId to GeoPoint(it.startXDp * d, centerY) },
+            endPoints = chainArcs.associate { it.taskId to GeoPoint(it.endXDp * d, centerY) },
+            centerYPx = centerY,
+            spineMaxExcursionPx = 4f * d,
+            minArchHeightPx = 22f * d,
+            maxArchHeightPx = 86f * d,
+            minTierGapPx = 15f * d,
+            baseShoulderPx = 42f * d,
+            minShoulderPx = 14f * d,
+            intermediateNodes = emptyList(),
+            densityScale = d,
+            nowMillis = baseNow
+        )
+        val chainSky = chainResolved.filter { !it.isDemotedToTrack }
+        val p3 = chainResolved.first { it.arc.taskId == 4L }
+        val p0 = chainResolved.first { it.arc.taskId == 1L }
+        assertFalse("Topmost umbrella P3 must remain in sky", p3.isDemotedToTrack)
+        assertFalse("Bottommost anchor P0 must remain in sky", p0.isDemotedToTrack)
+        val innerOfP3 = chainSky.count { it.arc.taskId != p3.arc.taskId && it.sx >= p3.sx - 2f && it.ex <= p3.ex + 2f }
+        assertTrue("Outer bridge P3 must contain AT MOST 2 inner sky bridges! actual=$innerOfP3", innerOfP3 <= 2)
+        assertTrue("At least 1 middle sandwich layer must be demoted", chainResolved.count { it.isDemotedToTrack } >= 1)
+
+        // Subtest B: Outer P containing 2 DISJOINT side-by-side bridges A & B PLUS C inside A ->
+        // A, B, C would be 3 inner bridges inside P; MUST cap to <= 2 inner sky bridges inside P!
+        val mixedArcs = listOf(
+            mkArc(10L, "外伞P", 0f, 700f, tier = 2, sOffH = -1, eOffH = 8),
+            mkArc(11L, "左外A", 40f, 320f, tier = 1, sOffH = 0, eOffH = 4),
+            mkArc(12L, "左内C", 90f, 260f, tier = 0, sOffH = 0, eOffH = 2),
+            mkArc(13L, "右并列B", 380f, 640f, tier = 0, sOffH = 1, eOffH = 5)
+        )
+        val mixedResolved = StarBridgeGeometry.resolveHorizontalRegularBridges(
+            regularArcs = mixedArcs,
+            startPoints = mixedArcs.associate { it.taskId to GeoPoint(it.startXDp * d, centerY) },
+            endPoints = mixedArcs.associate { it.taskId to GeoPoint(it.endXDp * d, centerY) },
+            centerYPx = centerY,
+            spineMaxExcursionPx = 4f * d,
+            minArchHeightPx = 22f * d,
+            maxArchHeightPx = 86f * d,
+            minTierGapPx = 15f * d,
+            baseShoulderPx = 42f * d,
+            minShoulderPx = 14f * d,
+            intermediateNodes = emptyList(),
+            densityScale = d,
+            nowMillis = baseNow
+        )
+        val mixedSky = mixedResolved.filter { !it.isDemotedToTrack }
+        val outerP = mixedResolved.first { it.arc.taskId == 10L }
+        assertFalse("Outer umbrella P must stay in sky", outerP.isDemotedToTrack)
+        val innerOfOuterP = mixedSky.count { it.arc.taskId != outerP.arc.taskId && it.sx >= outerP.sx - 2f && it.ex <= outerP.ex + 2f }
+        assertTrue("Non-nested + nested inner bridges inside P must ALSO cap to <= 2! actual=$innerOfOuterP", innerOfOuterP <= 2)
+
+        // Subtest C: Outer P containing 3 disjoint side-by-side bridges (middle one expired) ->
+        // MUST demote the expired middle bridge and keep exactly 2 inner sky bridges inside P!
+        val sideBySideArcs = listOf(
+            mkArc(20L, "总伞", 0f, 760f, tier = 1, sOffH = -2, eOffH = 8),
+            mkArc(21L, "活跃A", 40f, 200f, tier = 0, sOffH = 0, eOffH = 3),
+            mkArc(22L, "已截止B", 260f, 420f, tier = 0, sOffH = -5, eOffH = -2),
+            mkArc(23L, "活跃C", 480f, 680f, tier = 0, sOffH = 0, eOffH = 4)
+        )
+        val sbsResolved = StarBridgeGeometry.resolveHorizontalRegularBridges(
+            regularArcs = sideBySideArcs,
+            startPoints = sideBySideArcs.associate { it.taskId to GeoPoint(it.startXDp * d, centerY) },
+            endPoints = sideBySideArcs.associate { it.taskId to GeoPoint(it.endXDp * d, centerY) },
+            centerYPx = centerY,
+            spineMaxExcursionPx = 4f * d,
+            minArchHeightPx = 22f * d,
+            maxArchHeightPx = 86f * d,
+            minTierGapPx = 15f * d,
+            baseShoulderPx = 42f * d,
+            minShoulderPx = 14f * d,
+            intermediateNodes = emptyList(),
+            densityScale = d,
+            nowMillis = baseNow
+        )
+        val sbsSky = sbsResolved.filter { !it.isDemotedToTrack }
+        val sbsOuter = sbsResolved.first { it.arc.taskId == 20L }
+        assertEquals(
+            "3 side-by-side bridges inside outer P must cap to exactly 2 inner sky layers",
+            2,
+            sbsSky.count { it.arc.taskId != sbsOuter.arc.taskId && it.sx >= sbsOuter.sx - 2f && it.ex <= sbsOuter.ex + 2f }
+        )
+        assertTrue("Expired side-by-side bridge B must be the one demoted", sbsResolved.first { it.arc.taskId == 22L }.isDemotedToTrack)
+
+        // Subtest D: Vertical Star Bridges enforce the exact same Max-2-Inner-Layers rule!
+        val spineX = 112f * d
+        val vResolved = StarBridgeGeometry.resolveVerticalRegularBridges(
+            regularArcs = chainArcs,
+            startPoints = chainArcs.associate { it.taskId to GeoPoint(spineX, it.startXDp * d) },
+            endPoints = chainArcs.associate { it.taskId to GeoPoint(spineX, it.endXDp * d) },
+            spineCenterXPx = spineX,
+            spineMaxExcursionPx = 3.5f * d,
+            minArchWidthPx = 22f * d,
+            maxArchWidthPx = 86f * d,
+            minTierGapPx = 14f * d,
+            baseShoulderPx = 38f * d,
+            minShoulderPx = 14f * d,
+            intermediateNodes = emptyList(),
+            densityScale = d,
+            nowMillis = baseNow
+        )
+        val vSky = vResolved.filter { !it.isDemotedToTrack }
+        val vOuter = vResolved.first { it.arc.taskId == 4L }
+        assertFalse("Vertical topmost umbrella P3 must stay in sky", vOuter.isDemotedToTrack)
+        assertFalse("Vertical bottommost anchor P0 must stay in sky", vResolved.first { it.arc.taskId == 1L }.isDemotedToTrack)
+        val vInner = vSky.count { it.arc.taskId != vOuter.arc.taskId && it.sy >= vOuter.sy - 2f && it.ey <= vOuter.ey + 2f }
+        assertTrue("Vertical outer bridge P3 must contain AT MOST 2 inner sky bridges! actual=$vInner", vInner <= 2)
+    }
+
+    @Test
+    fun adaptive2DPortalSolver_avoidsCrossingLowerSweepingBridgesAtBusyCapsule() {
+        val d = 3.0f
+        val centerY = 300f * d
+        val evalWave: (Float) -> Float = { centerY }
+        val capsuleX = 200f * d
+        val poleOff = 11.5f * d
+        val colXs = listOf(60f * d, 110f * d, capsuleX, 340f * d, 460f * d, 920f * d)
+        val nodeObs = colXs.map { x ->
+            if (abs(x - capsuleX) < 1f) NodeObstacle(x, centerY, 9.5f * d, 19.5f * d)
+            else NodeObstacle(x, centerY, 9.5f * d, 9.5f * d)
+        }
+        val tReg1 = TaskWithDetails(TimelineTaskEntity(301L, "下扫桥1", startTimeMillis = baseNow - hourMs, deadlineMillis = baseNow + 3 * hourMs), workCat)
+        val tReg2 = TaskWithDetails(TimelineTaskEntity(302L, "下扫桥2", startTimeMillis = baseNow - 30 * minMs, deadlineMillis = baseNow + 4 * hourMs), studyCat)
+        val tLong1 = TaskWithDetails(TimelineTaskEntity(303L, "长周期上", startTimeMillis = baseNow, deadlineMillis = baseNow + 30 * dayMs), workCat)
+        val tLong2 = TaskWithDetails(TimelineTaskEntity(304L, "长周期下", startTimeMillis = baseNow, deadlineMillis = baseNow + 42 * dayMs), healthCat)
+
+        val regArcs = listOf(
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(301L, tReg1, 60f, 340f, 0xFF10B981L, 0, true, 0.4f, false, false, bridgeSide = BridgeSide.LOWER, concentricTier = 0),
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(302L, tReg2, 110f, 460f, 0xFF38BDF8L, 1, true, 0.3f, false, false, bridgeSide = BridgeSide.LOWER, concentricTier = 1)
+        )
+        val bridges = StarBridgeGeometry.resolveHorizontalRegularBridges(
+            regularArcs = regArcs,
+            startPoints = mapOf(301L to GeoPoint(60f * d, centerY), 302L to GeoPoint(110f * d, centerY)),
+            endPoints = mapOf(301L to GeoPoint(340f * d, centerY), 302L to GeoPoint(460f * d, centerY)),
+            centerYPx = centerY,
+            spineMaxExcursionPx = 4f * d,
+            minArchHeightPx = 24f * d,
+            maxArchHeightPx = 78f * d,
+            minTierGapPx = 15f * d,
+            baseShoulderPx = 42f * d,
+            minShoulderPx = 14f * d,
+            intermediateNodes = nodeObs,
+            densityScale = d,
+            nowMillis = baseNow
+        )
+
+        val longArcs = listOf(
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(303L, tLong1, 200f, 920f, 0xFF38BDF8L, 0, true, 0.1f, false, false, isLongSpan = true),
+            com.waveline.timeline.domain.model.WaveSpanArcLayout(304L, tLong2, 200f, 920f, 0xFF10B981L, 1, true, 0.1f, false, false, isLongSpan = true)
+        )
+        val portals = StarBridgeGeometry.resolveHorizontalLongPortals(
+            longArcs = longArcs,
+            startPoints = mapOf(
+                303L to GeoPoint(capsuleX, centerY - poleOff),
+                304L to GeoPoint(capsuleX, centerY + poleOff)
+            ),
+            endPoints = mapOf(
+                303L to GeoPoint(920f * d, centerY),
+                304L to GeoPoint(920f * d, centerY)
+            ),
+            sortedColumnXs = colXs,
+            regularBridges = bridges,
+            horizonArchFactor = 1f,
+            regularLaneStepPx = 6.8f * d,
+            upperSafeTopY = centerY - 94f * d,
+            lowerSafeBottomY = centerY + 94f * d,
+            waveClearPx = 13f * d,
+            bridgeAvoidPx = 9f * d,
+            baseTailLenPx = 44f * d,
+            minTailLenPx = 28f * d,
+            fadeTipPx = 10f * d,
+            nodeObstacles = nodeObs,
+            evalWaveY = evalWave,
+            densityScale = d
+        )
+        assertEquals(2, portals.size)
+        for (p in portals) {
+            val riseDp = abs(p.startLaneY - centerY) / d
+            assertTrue("Portal ${p.arc.taskId} rose too high/deep: ${riseDp}dp", riseDp <= 32f)
+            // Audit against EVERY regular bridge every 3px — ZERO crossings!
+            for (reg in bridges) {
+                if (reg.isOverflowFolded) continue
+                val o0 = max(p.sx + 15f * d, reg.sx)
+                val o1 = min(p.sx + p.startTailLen + p.fadeTipPx, reg.ex)
+                if (o1 <= o0) continue
+                var prevDiff: Float? = null
+                var x = o0
+                while (x <= o1) {
+                    val py = StarBridgeGeometry.evalQuarterArchPortalY(x, p.sx, p.sy, p.startLaneY, p.startTailLen, isStart = true)
+                    val ry = StarBridgeGeometry.evalHorizontalBridgeY(reg, x, 1f, 6.8f * d, evalWave)
+                    val diff = py - ry
+                    if (prevDiff != null && abs(diff) > 0.5f) {
+                        assertTrue("Portal ${p.arc.taskId} sliced across regular bridge ${reg.arc.taskId} at x=$x", prevDiff * diff > 0f)
+                    }
+                    if (abs(diff) > 0.5f) prevDiff = diff
+                    x += 3f
+                }
+            }
+        }
+    }
+
+    @Test
+    fun pavCardNonOverlap_12DenseCardsAtMinZoom_zeroOverlapAndSymmetricCentering() {
+        val cardW = 156f
+        val minGap = 8f
+        val step = cardW + minGap
+
+        // 1. 12 densely packed cards at 58% zoom (centers only 32dp apart) even if maxLeftPx is too narrow!
+        val denseCenters = List(12) { idx -> 80f + idx * 32f }
+        val resolvedTight = StarBridgeGeometry.resolveNonOverlappingCardLefts(
+            desiredCentersX = denseCenters,
+            cardWidthPx = cardW,
+            minGapPx = minGap,
+            minLeftPx = 10f,
+            maxLeftPx = 900f // Intentionally smaller than 11 * step to prove PAV never crushes cards!
+        )
+        assertEquals(12, resolvedTight.size)
+        assertTrue("First card must stay >= minLeftPx", resolvedTight.first() >= 9.99f)
+        for (i in 1 until resolvedTight.size) {
+            val gap = resolvedTight[i] - (resolvedTight[i - 1] + cardW)
+            assertTrue("Dense cards ${i - 1} and $i overlapped! gap=$gap (required >= $minGap)", gap >= minGap - 0.01f)
+        }
+
+        // 2. Symmetric cluster centering: 2 colliding cards around x=500 should center evenly at 500 - step/2 and 500 + step/2!
+        val pair = StarBridgeGeometry.resolveNonOverlappingCardLefts(
+            desiredCentersX = listOf(480f, 520f),
+            cardWidthPx = cardW,
+            minGapPx = minGap,
+            minLeftPx = 10f,
+            maxLeftPx = 1500f
+        )
+        val c0 = pair[0] + cardW * 0.5f
+        val c1 = pair[1] + cardW * 0.5f
+        assertEquals("Colliding pair must center symmetrically around midpoint 500", 500f, (c0 + c1) * 0.5f, 0.05f)
+        assertEquals("Colliding pair must maintain exact step spacing", step, c1 - c0, 0.05f)
+    }
 }

@@ -601,7 +601,7 @@ fun WaveTimelineView(
                 (66f * fontScaleFactor).dp
             )
         }
-        val cardWidthDp = if (isCompactLandscape) 142.dp else 154.dp
+        val cardWidthDp = if (isCompactLandscape) 144.dp else 156.dp
         val heroCardHeightDp = (cardBodyHeightDp + (if (isCompactLandscape) 2.dp else 4.dp))
         val standardCardHeightDp = cardBodyHeightDp
         val compactCardHeightDp = (cardBodyHeightDp - (if (isCompactLandscape) 3.dp else 4.dp)).coerceAtLeast(48.dp)
@@ -735,9 +735,17 @@ fun WaveTimelineView(
             val lastColX = timeColumns.maxOfOrNull { mapNodeX(it.xDp) } ?: startOffsetPx
             maxOf(lastColX, mapNodeX(layout.nowXDp))
         }
+        val minCardGapPx = 8f * densityPx
+        val maxDeckCards = maxOf(upperFrontNodes.size, lowerFrontNodes.size)
+        val requiredDeckWidthPx = if (maxDeckCards > 0) {
+            maxDeckCards * cardWidthPx + (maxDeckCards - 1) * minCardGapPx + 48f * densityPx
+        } else {
+            0f
+        }
         val totalWidthPx = maxOf(
             viewportWidthPx + 80f * densityPx,
-            maxMappedX + 184f * densityPx
+            maxMappedX + 184f * densityPx,
+            requiredDeckWidthPx
         )
         val totalWidthDp = with(density) { totalWidthPx.toDp() }
         val regularLaneStepPx = 6.8f * densityPx
@@ -937,7 +945,6 @@ fun WaveTimelineView(
             }
 
             // Resolve non-overlapping deck card X positions + placement map (0 card recompositions!)
-            val minCardGapPx = 8f * densityPx
             val maxCardLeftPx = (totalWidthPx - cardWidthPx - 10f).coerceAtLeast(10f)
             val upperCardLefts = StarBridgeGeometry.resolveNonOverlappingCardLefts(
                 desiredCentersX = upperFrontNodes.map { mapNodeX(it.xDp) },
@@ -1031,7 +1038,16 @@ fun WaveTimelineView(
             }
 
             // Ultra-fast silky Rainbow Bridge paths (20–36 pts/arch, exact NOW progress alignment!)
-            val bridgeDraws = resolvedRegularBridges.map { bridge ->
+            // Layered draw order: quiet folded overflow -> demoted wave tracks -> sky arches -> focused Hero on top!
+            val orderedBridges = resolvedRegularBridges.sortedBy { b ->
+                when {
+                    focusedTaskId == b.arc.taskId -> 3
+                    (if (horizonArchFactor > 0.5f) b.isOverflowFolded else b.arc.isOverflowFolded) -> 0
+                    b.isDemotedToTrack -> 1
+                    else -> 2
+                }
+            }
+            val bridgeDraws = orderedBridges.map { bridge ->
                 fun arcY(x: Float) = StarBridgeGeometry.evalHorizontalBridgeY(
                     bridge = bridge,
                     x = x,
@@ -1164,7 +1180,8 @@ fun WaveTimelineView(
                 resolvedRegularBridges.forEach { bridge ->
                     val arc = bridge.arc
                     val isTaskFocused = focusedTaskId == arc.taskId
-                    if (bridge.isDemotedToTrack && !isTaskFocused) return@forEach
+                    val isQuietOverflow = if (horizonArchFactor > 0.5f) bridge.isOverflowFolded else arc.isOverflowFolded
+                    if ((bridge.isDemotedToTrack || isQuietOverflow) && !isTaskFocused) return@forEach
                     val effectiveLod = if (isTaskFocused) 1f else pillLodAlpha
                     if (effectiveLod < 0.05f) return@forEach
                     val measured = premeasured.regularDurations[arc.taskId] ?: return@forEach
@@ -1784,39 +1801,77 @@ fun WaveTimelineView(
                         } else {
                             waveColors.deadlineNodeColor
                         }
+                        val isTaskFocused = focusedTaskId == t.node.taskWithDetails.task.id
                         val alpha = when {
-                            t.node.isDimmed -> 0.12f
-                            t.node.taskWithDetails.task.isCompleted -> 0.28f
-                            else -> 0.78f
+                            isTaskFocused -> 1f
+                            t.node.isDimmed -> 0.16f
+                            t.node.taskWithDetails.task.isCompleted -> 0.36f
+                            else -> 0.88f
                         }
+                        val isBent = abs(t.beakX - t.nx) > 4.dp.toPx()
                         if (t.validDir) {
-                            if (horizonArchFactor > 0.35f && t.tetherLen > 18.dp.toPx()) {
-                                drawPath(
-                                    path = t.path,
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(
-                                            accent.copy(alpha = 0.34f * alpha),
-                                            accent.copy(alpha = 0.08f * alpha),
-                                            accent.copy(alpha = 0.36f * alpha)
-                                        ),
-                                        startY = min(t.beakTipY, t.nodeEdgeY),
-                                        endY = max(t.beakTipY, t.nodeEdgeY)
-                                    ),
-                                    style = Stroke(
-                                        width = 1.dp.toPx(),
-                                        cap = StrokeCap.Round,
-                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.5f, 5.5f), 0f)
+                            val topY = min(t.beakTipY, t.nodeEdgeY)
+                            val bottomY = max(t.beakTipY, t.nodeEdgeY)
+                            when {
+                                isBent || isTaskFocused -> {
+                                    // Crisp silky continuous guide fiber with soft luminous halo so bent S-tethers
+                                    // trace unmistakably from card rim to timeline node even over dark sky or bridges!
+                                    drawPath(
+                                        path = t.path,
+                                        color = accent.copy(alpha = (if (isTaskFocused) 0.24f else 0.14f) * alpha),
+                                        style = Stroke(width = (if (isTaskFocused) 5.dp else 4.dp).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                                     )
-                                )
-                            } else {
-                                drawPath(
-                                    path = t.path,
-                                    color = accent.copy(alpha = 0.80f * alpha),
-                                    style = Stroke(width = 1.3.dp.toPx(), cap = StrokeCap.Round)
-                                )
+                                    drawPath(
+                                        path = t.path,
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(
+                                                accent.copy(alpha = 0.82f * alpha),
+                                                accent.copy(alpha = 0.58f * alpha),
+                                                accent.copy(alpha = 0.86f * alpha)
+                                            ),
+                                            startY = topY,
+                                            endY = bottomY
+                                        ),
+                                        style = Stroke(width = (if (isTaskFocused) 1.75.dp else 1.45.dp).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                    )
+                                }
+                                horizonArchFactor > 0.35f && t.tetherLen > 18.dp.toPx() -> {
+                                    // Straight tether in Star Bridge sky: clear refined continuous gradient filament
+                                    drawPath(
+                                        path = t.path,
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(
+                                                accent.copy(alpha = 0.68f * alpha),
+                                                accent.copy(alpha = 0.38f * alpha),
+                                                accent.copy(alpha = 0.72f * alpha)
+                                            ),
+                                            startY = topY,
+                                            endY = bottomY
+                                        ),
+                                        style = Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round)
+                                    )
+                                }
+                                else -> {
+                                    drawPath(
+                                        path = t.path,
+                                        color = accent.copy(alpha = 0.84f * alpha),
+                                        style = Stroke(width = 1.35.dp.toPx(), cap = StrokeCap.Round)
+                                    )
+                                }
                             }
                         }
-                        drawCircle(color = accent.copy(alpha = alpha), radius = 1.8.dp.toPx(), center = Offset(t.beakX, t.beakTipY))
+                        if (isBent || isTaskFocused) {
+                            drawCircle(
+                                color = accent.copy(alpha = 0.28f * alpha),
+                                radius = 4.2.dp.toPx(),
+                                center = Offset(t.beakX, t.beakTipY)
+                            )
+                        }
+                        drawCircle(
+                            color = accent.copy(alpha = alpha),
+                            radius = (if (isBent || isTaskFocused) 2.3.dp else 1.9.dp).toPx(),
+                            center = Offset(t.beakX, t.beakTipY)
+                        )
                     }
 
                     val evalWaveForSpark: (Float) -> Float = { x ->
@@ -2457,10 +2512,31 @@ private fun DrawScope.drawLuminousRainbowBridge(
         else -> 1f
     }
 
+    // Quiet overflow-folded lower-priority tracks (4th+ simultaneous): whisper-soft ribbon hugging base spine
+    // until user taps/long-presses to focus! Eliminates noodle clutter while preserving full interactivity.
+    val isQuietOverflow = !isFocused && (if (horizonArchFactor > 0.5f) bridge.isOverflowFolded else arc.isOverflowFolded)
+    if (isQuietOverflow) {
+        val foldedBrush = Brush.horizontalGradient(
+            colors = listOf(
+                waveColors.startNodeColor.copy(alpha = 0.24f * baseAlpha),
+                categoryColor.copy(alpha = 0.28f * baseAlpha),
+                waveColors.deadlineNodeColor.copy(alpha = 0.24f * baseAlpha)
+            ),
+            startX = bridge.sx,
+            endX = bridge.ex
+        )
+        drawPath(
+            path = cached.fullPath,
+            brush = foldedBrush,
+            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        return
+    }
+
     // Full-beauty radiant Star Bridge rendering (NO dark casing trenches, lush luminous aurora glow!)
     val isCoupledRibbon = bridge.hasCoupledRibbon && !bridge.isDemotedToTrack && !isFocused && horizonArchFactor > 0.45f
     val coreScale = when {
-        bridge.isDemotedToTrack && !isFocused -> 0.84f
+        bridge.isDemotedToTrack && horizonArchFactor > 0.5f && !isFocused -> 0.84f
         isCoupledRibbon -> 0.92f
         horizonArchFactor < 0.5f && arc.laneIndex > 0 && !isFocused -> 0.92f
         else -> 1f
@@ -2468,25 +2544,27 @@ private fun DrawScope.drawLuminousRainbowBridge(
     val auraScale = if (isCoupledRibbon) 0.88f else coreScale
 
     // Subtle luminous capillary stem linking parallel offset wave lanes cleanly to start/end nodes
-    val waveLaneOffset = if (bridge.isDemotedToTrack) {
+    val baseWaveOffset = StarBridgeGeometry.computeWaveLaneOffsetPx(arc.laneIndex, laneStepPx)
+    val horizonWaveOffset = if (bridge.isDemotedToTrack) {
         StarBridgeGeometry.computeWaveLaneOffsetPx(bridge.demotedTrackLane, laneStepPx * 0.84f)
-    } else {
-        StarBridgeGeometry.computeWaveLaneOffsetPx(arc.laneIndex, laneStepPx) * (1f - horizonArchFactor)
-    }
+    } else 0f
+    val waveLaneOffset = baseWaveOffset * (1f - horizonArchFactor) + horizonWaveOffset * horizonArchFactor
     if (abs(waveLaneOffset) > 1.5f) {
         val baseSy = baseWaveY(bridge.sx)
+        val startCurveY = StarBridgeGeometry.evalHorizontalBridgeY(bridge, bridge.sx, horizonArchFactor, laneStepPx, baseWaveY)
         val baseEy = baseWaveY(bridge.ex)
+        val endCurveY = StarBridgeGeometry.evalHorizontalBridgeY(bridge, bridge.ex, horizonArchFactor, laneStepPx, baseWaveY)
         drawLine(
-            color = waveColors.startNodeColor.copy(alpha = 0.34f * baseAlpha),
+            color = waveColors.startNodeColor.copy(alpha = 0.42f * baseAlpha),
             start = Offset(bridge.sx, baseSy),
-            end = Offset(bridge.sx, baseSy + waveLaneOffset),
+            end = Offset(bridge.sx, startCurveY),
             strokeWidth = 1.4.dp.toPx(),
             cap = StrokeCap.Round
         )
         drawLine(
-            color = waveColors.deadlineNodeColor.copy(alpha = 0.34f * baseAlpha),
+            color = waveColors.deadlineNodeColor.copy(alpha = 0.42f * baseAlpha),
             start = Offset(bridge.ex, baseEy),
-            end = Offset(bridge.ex, baseEy + waveLaneOffset),
+            end = Offset(bridge.ex, endCurveY),
             strokeWidth = 1.4.dp.toPx(),
             cap = StrokeCap.Round
         )
@@ -3014,16 +3092,16 @@ private fun SleekWaveNodeCard(
                 onLongClick = onLongClick
             )
             .padding(
-                start = if (isCompact) 11.dp else 13.dp,
-                end = if (isCompact) 8.dp else 9.dp,
-                top = if (isCompact || isCompactTier) 5.dp else 7.dp,
-                bottom = if (isCompact || isCompactTier) 5.dp else 7.dp
+                start = if (isCompact) 10.dp else 11.dp,
+                end = if (isCompact) 7.dp else 8.dp,
+                top = if (isCompact || isCompactTier) 5.dp else 6.5.dp,
+                bottom = if (isCompact || isCompactTier) 5.dp else 6.5.dp
             )
     ) {
         Row(
             modifier = Modifier.fillMaxSize(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             // Left content column: clean 3-tier breathable typography (zero noisy inner pill boxes!)
             Column(
@@ -3071,17 +3149,25 @@ private fun SleekWaveNodeCard(
                         )
                     }
                     if (model.extraStackedCount > 0) {
-                        Surface(
-                            onClick = onOpenCluster,
-                            shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        // Lightweight clickable pill (avoids M3 Surface(onClick) 48dp min-touch-target bloat that clipped Row 2/3!)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                                .clickable(onClick = onOpenCluster)
+                                .padding(horizontal = 4.5.dp, vertical = 1.dp)
                         ) {
                             Text(
                                 text = "+${model.extraStackedCount}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 8.5.sp,
+                                    lineHeight = 10.sp
+                                ),
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 0.5.dp)
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -3149,7 +3235,7 @@ private fun SleekWaveNodeCard(
                 categoryColor = categoryColor,
                 typeAccent = typeAccent,
                 completedColor = waveColors.startNodeColor,
-                sizeDp = if (isCompact || isCompactTier) 23.dp else 26.dp,
+                sizeDp = if (isCompact || isCompactTier) 22.dp else 24.dp,
                 onClick = onToggleComplete
             )
         }

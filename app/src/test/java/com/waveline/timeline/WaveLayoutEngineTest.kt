@@ -289,4 +289,43 @@ class WaveLayoutEngineTest {
             }
         }
     }
+
+    @Test
+    fun multiTargetMountainLanes_capsVisibleLanesAtThreeAndFoldsLowPriorityOverflow() {
+        val tasks = listOf(
+            TaskWithDetails(TimelineTaskEntity(1L, "聚焦任务", startTimeMillis = baseNow - 1 * hour, deadlineMillis = baseNow + 4 * hour), workCat),
+            TaskWithDetails(TimelineTaskEntity(2L, "进行中A", startTimeMillis = baseNow - 1 * hour, deadlineMillis = baseNow + 3 * hour), studyCat),
+            TaskWithDetails(TimelineTaskEntity(3L, "进行中B", startTimeMillis = baseNow - 1 * hour, deadlineMillis = baseNow + 5 * hour), workCat),
+            TaskWithDetails(TimelineTaskEntity(4L, "未开始C", startTimeMillis = baseNow - 1 * hour, deadlineMillis = baseNow + 4 * hour), studyCat),
+            TaskWithDetails(TimelineTaskEntity(5L, "已截止D", startTimeMillis = baseNow - 3 * hour, deadlineMillis = baseNow - 1 * hour + 30 * 60_000L), workCat),
+            TaskWithDetails(TimelineTaskEntity(6L, "已完成E", startTimeMillis = baseNow - 1 * hour, deadlineMillis = baseNow + 4 * hour, isCompleted = true), studyCat)
+        )
+        // Use nowMillis = baseNow so tasks 1, 2, 3 are in-progress, 5 is expired (overlapping at -1h), 6 is completed!
+        val layout = WaveLayoutEngine.buildLayout(
+            tasks = tasks,
+            nowMillis = baseNow,
+            layoutMode = TimelineLayoutMode.PEAK_TROUGH,
+            timeScale = TimeScale.DAY,
+            selectedCategoryId = null,
+            isolateCategory = false,
+            showCompleted = true,
+            focusedTaskId = 1L
+        )
+        val regularArcs = layout.spanArcs.filter { !it.isLongSpan }
+        assertEquals(6, regularArcs.size)
+
+        // Strict 3-lane ceiling: EVERY regular arc MUST stay within lanes 0..2 (never 3, 4, 5!)
+        for (arc in regularArcs) {
+            assertTrue("Lane exceeded 3-lane cap! taskId=${arc.taskId}, lane=${arc.laneIndex}", arc.laneIndex in 0..2)
+        }
+        // Focused + prime in-progress tasks occupy visible lanes 0..2 without folding
+        val focused = regularArcs.first { it.taskId == 1L }
+        assertFalse("Focused task must never be overflow-folded", focused.isOverflowFolded)
+        assertEquals("Focused task should claim prime lane 0", 0, focused.laneIndex)
+
+        // Completed lower-priority overlapping task MUST fold quietly onto base spine (lane 0, isOverflowFolded = true)
+        val completed = regularArcs.first { it.taskId == 6L }
+        assertTrue("Excess low-priority completed overlapping task must fold cleanly", completed.isOverflowFolded)
+        assertEquals(0, completed.laneIndex)
+    }
 }

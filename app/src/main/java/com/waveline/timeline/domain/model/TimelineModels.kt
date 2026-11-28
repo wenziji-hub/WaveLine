@@ -67,7 +67,8 @@ data class WaveSpanArcLayout(
     val bridgeSide: BridgeSide = BridgeSide.UPPER,
     val concentricTier: Int = 0,
     val startWavePosition: WavePosition = WavePosition.PEAK,
-    val endWavePosition: WavePosition = WavePosition.TROUGH
+    val endWavePosition: WavePosition = WavePosition.TROUGH,
+    val isOverflowFolded: Boolean = false
 )
 
 data class DayMarkerLayout(

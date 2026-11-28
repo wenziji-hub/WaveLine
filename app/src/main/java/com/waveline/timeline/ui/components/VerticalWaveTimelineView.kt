@@ -881,7 +881,15 @@ fun VerticalWaveTimelineView(
                 morphProgress = morphProgress
             )
 
-            val bridgeDraws = resolvedVBridges.map { bridge ->
+            val orderedVBridges = resolvedVBridges.sortedBy { b ->
+                when {
+                    focusedTaskId == b.arc.taskId -> 3
+                    (if (horizonArchFactor > 0.5f) b.isOverflowFolded else b.arc.isOverflowFolded) -> 0
+                    b.isDemotedToTrack -> 1
+                    else -> 2
+                }
+            }
+            val bridgeDraws = orderedVBridges.map { bridge ->
                 fun arcX(y: Float) = StarBridgeGeometry.evalVerticalBridgeX(
                     bridge = bridge,
                     y = y,
@@ -1045,7 +1053,8 @@ fun VerticalWaveTimelineView(
                     resolvedVBridges.forEach { bridge ->
                         val arc = bridge.arc
                         val isTaskFocused = focusedTaskId == arc.taskId
-                        if (bridge.isDemotedToTrack && !isTaskFocused) return@forEach
+                        val isQuietOverflow = if (horizonArchFactor > 0.5f) bridge.isOverflowFolded else arc.isOverflowFolded
+                        if ((bridge.isDemotedToTrack || isQuietOverflow) && !isTaskFocused) return@forEach
                         val effectiveLod = if (isTaskFocused) 1f else vPillLodAlpha
                         if (effectiveLod < 0.05f) return@forEach
                         val measured = premeasured.regularDurations[arc.taskId] ?: return@forEach
@@ -2191,16 +2200,74 @@ private fun DrawScope.drawLuminousVerticalRainbowBridge(
         else -> 1f
     }
 
+    // Quiet overflow-folded lower-priority tracks (4th+ simultaneous): whisper-soft spine thread until focused!
+    val isQuietOverflow = !isFocused && (if (horizonArchFactor > 0.5f) bridge.isOverflowFolded else arc.isOverflowFolded)
+    if (isQuietOverflow) {
+        val foldedBrush = Brush.verticalGradient(
+            colors = listOf(
+                waveColors.startNodeColor.copy(alpha = 0.24f * baseAlpha),
+                categoryColor.copy(alpha = 0.28f * baseAlpha),
+                waveColors.deadlineNodeColor.copy(alpha = 0.24f * baseAlpha)
+            ),
+            startY = bridge.sy,
+            endY = bridge.ey
+        )
+        drawPath(
+            path = cached.fullPath,
+            brush = foldedBrush,
+            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        return
+    }
+
     val blendStartCat = lerp(waveColors.startNodeColor, categoryColor, 0.50f)
     val blendCatEnd = lerp(categoryColor, waveColors.deadlineNodeColor, 0.48f)
     val isCoupledRibbon = bridge.hasCoupledRibbon && !bridge.isDemotedToTrack && !isFocused && horizonArchFactor > 0.45f
     val coreScale = when {
-        bridge.isDemotedToTrack && !isFocused -> 0.84f
+        bridge.isDemotedToTrack && horizonArchFactor > 0.5f && !isFocused -> 0.84f
         isCoupledRibbon -> 0.92f
         horizonArchFactor < 0.5f && arc.laneIndex > 0 && !isFocused -> 0.92f
         else -> 1f
     }
     val auraScale = if (isCoupledRibbon) 0.88f else coreScale
+
+    // Luminous capillary end-connectors linking offset parallel vertical tracks directly into start/end nodes
+    // (eliminates floating dead-end offset rails beside diamond/circle nodes!)
+    val baseWaveOffset = if (arc.laneIndex <= 0) 0f else -arc.laneIndex * laneStepPx
+    val horizonWaveOffset = if (bridge.isDemotedToTrack && bridge.demotedTrackLane > 0) {
+        -bridge.demotedTrackLane * laneStepPx * 0.84f
+    } else 0f
+    val waveLaneOffset = baseWaveOffset * (1f - horizonArchFactor) + horizonWaveOffset * horizonArchFactor
+    if (abs(waveLaneOffset) > 1.5f) {
+        val baseSx = baseWaveX(bridge.sy)
+        val startCurveX = StarBridgeGeometry.evalVerticalBridgeX(bridge, bridge.sy, horizonArchFactor, laneStepPx, baseWaveX)
+        val baseEx = baseWaveX(bridge.ey)
+        val endCurveX = StarBridgeGeometry.evalVerticalBridgeX(bridge, bridge.ey, horizonArchFactor, laneStepPx, baseWaveX)
+        drawLine(
+            color = waveColors.startNodeColor.copy(alpha = 0.46f * baseAlpha),
+            start = Offset(baseSx, bridge.sy),
+            end = Offset(startCurveX, bridge.sy),
+            strokeWidth = 1.5.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+        drawCircle(
+            color = waveColors.startNodeColor.copy(alpha = 0.72f * baseAlpha),
+            radius = 2.dp.toPx(),
+            center = Offset(startCurveX, bridge.sy)
+        )
+        drawLine(
+            color = waveColors.deadlineNodeColor.copy(alpha = 0.46f * baseAlpha),
+            start = Offset(baseEx, bridge.ey),
+            end = Offset(endCurveX, bridge.ey),
+            strokeWidth = 1.5.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+        drawCircle(
+            color = waveColors.deadlineNodeColor.copy(alpha = 0.72f * baseAlpha),
+            radius = 2.dp.toPx(),
+            center = Offset(endCurveX, bridge.ey)
+        )
+    }
 
     val outerAuraBrush = Brush.verticalGradient(
         colors = listOf(
@@ -2572,17 +2639,21 @@ private fun VerticalSimultaneousGroupCard(
                     }
                 }
                 if (model.totalNodeCount > 3) {
-                    Surface(
-                        onClick = onOpenAll,
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.secondaryContainer)
+                            .clickable(onClick = onOpenAll)
+                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
                     ) {
                         Text(
                             text = "展开全部",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, lineHeight = 10.sp),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -2664,23 +2735,38 @@ private fun VerticalSimultaneousGroupCard(
                         }
                     }
 
-                    Surface(
-                        onClick = { onToggleComplete(row.taskId, row.isCompleted) },
-                        shape = CircleShape,
-                        color = if (row.isCompleted) waveColors.startNodeColor else Color.Transparent,
-                        border = BorderStroke(
-                            1.2.dp,
-                            if (row.isCompleted) waveColors.startNodeColor else catColor.copy(alpha = 0.55f)
-                        ),
-                        modifier = Modifier.size(17.dp)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(if (row.isCompleted) waveColors.startNodeColor else catColor.copy(alpha = 0.08f))
+                            .clickable { onToggleComplete(row.taskId, row.isCompleted) }
                     ) {
                         if (row.isCompleted) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = "已完成",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(10.dp)
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "已完成",
+                                tint = Color.White,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        } else {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val sw = 1.3.dp.toPx()
+                                val inset = sw * 0.5f + 0.5.dp.toPx()
+                                drawArc(
+                                    color = catColor.copy(alpha = 0.50f),
+                                    startAngle = 0f,
+                                    sweepAngle = 360f,
+                                    useCenter = false,
+                                    topLeft = Offset(inset, inset),
+                                    size = Size(size.width - inset * 2f, size.height - inset * 2f),
+                                    style = Stroke(width = sw)
+                                )
+                                drawCircle(
+                                    color = typeAccent.copy(alpha = 0.52f),
+                                    radius = 2.dp.toPx(),
+                                    center = center
                                 )
                             }
                         }
@@ -2689,18 +2775,20 @@ private fun VerticalSimultaneousGroupCard(
             }
 
             if (model.totalNodeCount > 3) {
-                Surface(
-                    onClick = onOpenAll,
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .clickable(onClick = onOpenAll)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
                         text = "还有 ${model.totalNodeCount - 3} 个同时刻节点 · 点击查看全部",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        maxLines = 1
                     )
                 }
             }
