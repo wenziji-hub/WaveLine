@@ -44,6 +44,7 @@ class UserPreferencesRepository(context: Context) {
         val IGNORED_UPDATE_TAG = stringPreferencesKey("ignored_update_tag")
         val SEEDED_ONCE = booleanPreferencesKey("seeded_once")
         val DEFAULT_CURVE_MIGRATED_V52 = booleanPreferencesKey("default_curve_migrated_v52")
+        val DEFAULT_SPATIAL_3D_MIGRATED_V70 = booleanPreferencesKey("default_spatial_3d_migrated_v70")
         val NEW_TASK_DRAFT_V1 = stringPreferencesKey("task_editor_new_draft_v1")
         val EDIT_TASK_DRAFT_V1 = stringPreferencesKey("task_editor_edit_draft_v1")
     }
@@ -58,7 +59,7 @@ class UserPreferencesRepository(context: Context) {
                 ?: WaveCurveStyle.ORGANIC_HILLS,
             orientationMode = prefs[Keys.ORIENTATION_MODE]?.let {
                 runCatching { TimelineOrientationMode.valueOf(it) }.getOrNull()
-            } ?: TimelineOrientationMode.AUTO,
+            } ?: TimelineOrientationMode.SPATIAL_3D,
             layoutMode = prefs[Keys.LAYOUT_MODE]?.let { runCatching { TimelineLayoutMode.valueOf(it) }.getOrNull() }
                 ?: TimelineLayoutMode.PEAK_TROUGH,
             timeScale = prefs[Keys.TIME_SCALE]?.let { runCatching { TimeScale.valueOf(it) }.getOrNull() }
@@ -92,6 +93,10 @@ class UserPreferencesRepository(context: Context) {
                     prefs[Keys.CURVE_STYLE] = WaveCurveStyle.ORGANIC_HILLS.name
                 }
                 prefs[Keys.DEFAULT_CURVE_MIGRATED_V52] = true
+            }
+            if (prefs[Keys.DEFAULT_SPATIAL_3D_MIGRATED_V70] != true) {
+                prefs[Keys.ORIENTATION_MODE] = TimelineOrientationMode.SPATIAL_3D.name
+                prefs[Keys.DEFAULT_SPATIAL_3D_MIGRATED_V70] = true
             }
         }
     }
