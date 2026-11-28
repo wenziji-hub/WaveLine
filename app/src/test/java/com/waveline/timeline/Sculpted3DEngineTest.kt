@@ -4,10 +4,12 @@ import com.waveline.timeline.data.local.entity.CategoryEntity
 import com.waveline.timeline.data.local.entity.TaskWithDetails
 import com.waveline.timeline.data.local.entity.TimelineTaskEntity
 import com.waveline.timeline.domain.layout.Camera3DConfig
+import com.waveline.timeline.domain.layout.ProjectedPoint3D
 import com.waveline.timeline.domain.layout.Scene3DSnapshot
 import com.waveline.timeline.domain.layout.Sculpted3DEngine
 import com.waveline.timeline.domain.layout.StarBridgeGeometry
 import com.waveline.timeline.domain.layout.WaveLayoutEngine
+import com.waveline.timeline.domain.layout.ZoomAdaptiveSpanState
 import com.waveline.timeline.domain.model.TimeScale
 import com.waveline.timeline.domain.model.TimelineLayoutMode
 import com.waveline.timeline.domain.model.WaveCurveStyle
@@ -152,7 +154,7 @@ class Sculpted3DEngineTest {
         assertNotNull("NOW glass blade must render when camera is at NOW", settledScene.nowBlade)
         assertTrue("Stepped day terraces must be generated", settledScene.terraces.size >= 2)
 
-        // 2. Rapid fling (>= 750dp/s): dampens new ambient arches & suppresses focal card strobe!
+        // 2. Rapid fling (>= 750dp/s): dampens new ambient 3D arches while KEEPING continuous scroll-wave focal bloom alive!
         val flingScene = Sculpted3DEngine.buildScene(
             layout = layout,
             camera = cam,
@@ -168,7 +170,29 @@ class Sculpted3DEngineTest {
             zoneId = zone
         )
         assertEquals("Fast fling with empty previous set must not pop new ambient arches", 0, flingScene.elevatedArches.size)
-        assertNull("Fast fling must suppress focal levitation card to prevent strobe", flingScene.focalColumnIndex)
+        assertNotNull("Continuous scroll-wave focal bloom must stay alive during normal/medium scroll", flingScene.focalColumnIndex)
+        assertTrue("Focal beacon should carry non-zero smooth focalBloom", flingScene.beacons.any { it.focalBloom > 0.1f })
+
+        // 2b. Live exitingArches projection: dissolving arch stays projected even after exiting elevated pool!
+        val dissolvingScene = Sculpted3DEngine.buildScene(
+            layout = layout,
+            camera = cam,
+            fromStyle = WaveCurveStyle.ORGANIC_HILLS,
+            toStyle = WaveCurveStyle.ORGANIC_HILLS,
+            morphProgress = 1f,
+            nowMillis = nowMs,
+            focusedTaskId = null,
+            pinnedFocalColumnIndex = null,
+            scrollVelocityDpPerSec = 1200f,
+            showFloatingArches = true,
+            previousElevatedArchTaskIds = emptySet(),
+            zoneId = zone,
+            exitingArchTaskIds = settledScene.elevatedArchTaskIds
+        )
+        assertEquals(settledScene.elevatedArchTaskIds, dissolvingScene.exitingArches.map { it.arc.taskId }.toSet())
+        dissolvingScene.exitingArches.forEach { arch ->
+            assertEquals("Exiting arch must include groundBaseCurve for smooth dissolve", arch.outerCurve.size, arch.groundBaseCurve.size)
+        }
 
         // 3. Ambient arches OFF + focused task -> elevates ONLY the focused arch!
         val focusedOnlyScene = Sculpted3DEngine.buildScene(
@@ -196,6 +220,76 @@ class Sculpted3DEngineTest {
             "Urgent/in-progress beacons must physically hover higher than normal beacons",
             priorityBeacons.first().hoverHeightDp > normalBeacons.first().hoverHeightDp
         )
+    }
+
+    @Test
+    fun v81ZoomAdaptive3DArches_hideWideOnStretchAndFoldCrowdedShortOnShrink() {
+        fun at(dayOffset: Long, hour: Int, min: Int): Long =
+            baseDay.plusDays(dayOffset).atTime(hour, min).atZone(zone).toInstant().toEpochMilli()
+
+        val tasks = listOf(
+            // Macro multi-day span (~very wide when zoomed IN to 2.2x!)
+            TaskWithDetails(TimelineTaskEntity(10L, "跨日大项目", categoryId = 1L, startTimeMillis = at(0, 8, 0), deadlineMillis = at(1, 20, 0)), workCat),
+            // Medium span inside day 0
+            TaskWithDetails(TimelineTaskEntity(11L, "核心方案", categoryId = 3L, startTimeMillis = at(0, 10, 0), deadlineMillis = at(0, 15, 0)), studyCat),
+            // Short span inside day 0
+            TaskWithDetails(TimelineTaskEntity(12L, "快速站会", categoryId = 2L, startTimeMillis = at(0, 11, 0), deadlineMillis = at(0, 12, 0)), healthCat),
+            // Extra anchor columns to spread timeline across 2 days
+            TaskWithDetails(TimelineTaskEntity(13L, "午间复盘", categoryId = 4L, startTimeMillis = at(0, 13, 0), deadlineMillis = at(0, 14, 0)), lifeCat),
+            TaskWithDetails(TimelineTaskEntity(14L, "次日评审", categoryId = 1L, startTimeMillis = at(1, 9, 0), deadlineMillis = at(1, 16, 0)), workCat)
+        )
+        val layout = WaveLayoutEngine.buildLayout(
+            tasks = tasks,
+            nowMillis = at(0, 12, 30),
+            layoutMode = TimelineLayoutMode.PEAK_TROUGH,
+            timeScale = TimeScale.DAY,
+            selectedCategoryId = null,
+            isolateCategory = false,
+            showCompleted = true,
+            zoneId = zone
+        )
+
+        // 1. Zoom IN to 2.2x centered around day 0 noon: macro span 10 encloses viewport / exceeds stretched max -> HIDDEN_WIDE!
+        val worldIn = Sculpted3DEngine.computeWorldGeometry(layout, 2.2f, zone)
+        val camIn = Camera3DConfig(1080f, 2160f, 3f, scrollWorldY = worldIn.nowWorldY, zoomScale = 2.2f)
+        val sceneIn = Sculpted3DEngine.buildScene(
+            layout = layout,
+            camera = camIn,
+            fromStyle = WaveCurveStyle.ORGANIC_HILLS,
+            toStyle = WaveCurveStyle.ORGANIC_HILLS,
+            morphProgress = 1f,
+            nowMillis = at(0, 12, 30),
+            focusedTaskId = null,
+            pinnedFocalColumnIndex = null,
+            scrollVelocityDpPerSec = 0f,
+            showFloatingArches = true,
+            previousElevatedArchTaskIds = emptySet(),
+            zoneId = zone
+        )
+        assertEquals("Macro span 10 should hide cleanly into HIDDEN_WIDE at 2.2x stretch", ZoomAdaptiveSpanState.HIDDEN_WIDE, sceneIn.spanStates[10L])
+        assertTrue("HIDDEN_WIDE task must be listed in hiddenWideTaskIds", 10L in sceneIn.hiddenWideTaskIds)
+        assertFalse("HIDDEN_WIDE task must NEVER elevate as a 3D arch", 10L in sceneIn.elevatedArchTaskIds)
+        assertFalse("HIDDEN_WIDE task must NEVER draw a recessed terrace rail", sceneIn.recessedRails.any { it.arc.taskId == 10L })
+
+        // 2. Zoom OUT to 0.40x: short crowded span 12 folds into FOLDED_SHORT while macro span 10 stays eligible!
+        val worldOut = Sculpted3DEngine.computeWorldGeometry(layout, 0.40f, zone)
+        val camOut = Camera3DConfig(1080f, 2160f, 3f, scrollWorldY = worldOut.nowWorldY, zoomScale = 0.40f)
+        val sceneOut = Sculpted3DEngine.buildScene(
+            layout = layout,
+            camera = camOut,
+            fromStyle = WaveCurveStyle.ORGANIC_HILLS,
+            toStyle = WaveCurveStyle.ORGANIC_HILLS,
+            morphProgress = 1f,
+            nowMillis = at(0, 12, 30),
+            focusedTaskId = null,
+            pinnedFocalColumnIndex = null,
+            scrollVelocityDpPerSec = 0f,
+            showFloatingArches = true,
+            previousElevatedArchTaskIds = emptySet(),
+            zoneId = zone
+        )
+        assertEquals("Short crowded span 12 should fold at 0.40x zoom-out", ZoomAdaptiveSpanState.FOLDED_SHORT, sceneOut.spanStates[12L])
+        assertEquals("Macro span 10 should become ACTIVE at 0.40x zoom-out", ZoomAdaptiveSpanState.ACTIVE_BRIDGE, sceneOut.spanStates[10L])
     }
 
     @Test
@@ -482,82 +576,180 @@ class Sculpted3DEngineTest {
     private fun escXml(s: String): String =
         s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
+    private fun svgRoundedQuad(
+        p0: ProjectedPoint3D,
+        p1: ProjectedPoint3D,
+        p2: ProjectedPoint3D,
+        p3: ProjectedPoint3D,
+        maxCornerPx: Float
+    ): String {
+        val xs = floatArrayOf(p0.x, p1.x, p2.x, p3.x)
+        val ys = floatArrayOf(p0.y, p1.y, p2.y, p3.y)
+        val sb = StringBuilder(160)
+        for (i in 0 until 4) {
+            val prev = (i + 3) and 3
+            val next = (i + 1) and 3
+            val vx = xs[i]
+            val vy = ys[i]
+            val dpx = xs[prev] - vx
+            val dpy = ys[prev] - vy
+            val lp = kotlin.math.hypot(dpx, dpy).coerceAtLeast(1f)
+            val rp = kotlin.math.min(maxCornerPx, lp * 0.32f)
+            val dnx = xs[next] - vx
+            val dny = ys[next] - vy
+            val ln = kotlin.math.hypot(dnx, dny).coerceAtLeast(1f)
+            val rn = kotlin.math.min(maxCornerPx, ln * 0.32f)
+            val ix = vx + dpx * (rp / lp)
+            val iy = vy + dpy * (rp / lp)
+            val ox = vx + dnx * (rn / ln)
+            val oy = vy + dny * (rn / ln)
+            sb.append(if (i == 0) "M " else " L ").append(f(ix)).append(',').append(f(iy))
+            sb.append(" Q ").append(f(vx)).append(',').append(f(vy)).append(' ').append(f(ox)).append(',').append(f(oy))
+        }
+        sb.append(" Z")
+        return sb.toString()
+    }
+
+    private fun svgSmoothCurve(pts: List<ProjectedPoint3D>, moveToFirst: Boolean = true, reversed: Boolean = false): String {
+        if (pts.size < 2) return ""
+        val sb = StringBuilder(pts.size * 22)
+        val startIdx = if (reversed) pts.lastIndex else 0
+        val step = if (reversed) -1 else 1
+        var prevX = pts[startIdx].x
+        var prevY = pts[startIdx].y
+        sb.append(if (moveToFirst) "M " else " L ").append(f(prevX)).append(',').append(f(prevY))
+        var idx = startIdx + step
+        var stepped = 1
+        while (stepped < pts.size) {
+            val x = pts[idx].x
+            val y = pts[idx].y
+            val mx = (prevX + x) * 0.5f
+            val my = (prevY + y) * 0.5f
+            if (stepped == 1) {
+                sb.append(" L ").append(f(mx)).append(',').append(f(my))
+            } else {
+                sb.append(" Q ").append(f(prevX)).append(',').append(f(prevY)).append(' ').append(f(mx)).append(',').append(f(my))
+            }
+            prevX = x
+            prevY = y
+            idx += step
+            stepped++
+        }
+        sb.append(" L ").append(f(prevX)).append(',').append(f(prevY))
+        return sb.toString()
+    }
+
     private fun renderSceneToSvg(scene: Scene3DSnapshot, darkTheme: Boolean): String {
         val w = scene.camera.viewportWidthPx.toInt()
         val h = scene.camera.viewportHeightPx.toInt()
-        val bgTop = if (darkTheme) "#0A1326" else "#EAF1FA"
-        val bgMid = if (darkTheme) "#11203B" else "#F6F9FD"
-        val bgBot = if (darkTheme) "#070D1B" else "#E6EEF8"
-        val sb = StringBuilder(16_384)
+        val bgTop = if (darkTheme) "#071022" else "#EAF2FC"
+        val bgMid = if (darkTheme) "#0D1B36" else "#F5F9FF"
+        val bgBot = if (darkTheme) "#060B18" else "#E2EDF9"
+        val sb = StringBuilder(24_576)
         sb.append("""<svg xmlns="http://www.w3.org/2000/svg" width="$w" height="$h" viewBox="0 0 $w $h">""").append('\n')
         sb.append("  <defs>\n")
         sb.append("""    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="$bgTop"/><stop offset="55%" stop-color="$bgMid"/><stop offset="100%" stop-color="$bgBot"/></linearGradient>""").append('\n')
-        sb.append("""    <linearGradient id="ribbon" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#67E8F9" stop-opacity="0.90"/><stop offset="52%" stop-color="#818CF8" stop-opacity="0.88"/><stop offset="100%" stop-color="#A78BFA" stop-opacity="0.86"/></linearGradient>""").append('\n')
-        sb.append("""    <linearGradient id="archGlass" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#6EE7B7" stop-opacity="0.72"/><stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.62"/><stop offset="75%" stop-color="#C4B5FD" stop-opacity="0.70"/><stop offset="100%" stop-color="#FDA4AF" stop-opacity="0.72"/></linearGradient>""").append('\n')
+        sb.append("""    <radialGradient id="skyHalo1" cx="22%" cy="14%" r="72%"><stop offset="0%" stop-color="#38BDF8" stop-opacity="${if (darkTheme) "0.18" else "0.12"}"/><stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/></radialGradient>""").append('\n')
+        sb.append("""    <radialGradient id="skyHalo2" cx="84%" cy="72%" r="65%"><stop offset="0%" stop-color="#A78BFA" stop-opacity="${if (darkTheme) "0.12" else "0.08"}"/><stop offset="100%" stop-color="#A78BFA" stop-opacity="0"/></radialGradient>""").append('\n')
+        sb.append("""    <linearGradient id="terraceTop" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${if (darkTheme) "#2B466E" else "#FFFFFF"}" stop-opacity="${if (darkTheme) "0.56" else "0.86"}"/><stop offset="52%" stop-color="${if (darkTheme) "#162744" else "#F1F7FE"}" stop-opacity="${if (darkTheme) "0.44" else "0.74"}"/><stop offset="100%" stop-color="${if (darkTheme) "#111F39" else "#E4EFFB"}" stop-opacity="${if (darkTheme) "0.54" else "0.78"}"/></linearGradient>""").append('\n')
+        sb.append("""    <linearGradient id="terraceWall" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${if (darkTheme) "#28436B" else "#E4F0FC"}" stop-opacity="${if (darkTheme) "0.58" else "0.82"}"/><stop offset="100%" stop-color="${if (darkTheme) "#0D1B35" else "#CBDDF1"}" stop-opacity="${if (darkTheme) "0.64" else "0.72"}"/></linearGradient>""").append('\n')
+        sb.append("""    <linearGradient id="ribbon" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#67E8F9" stop-opacity="0.86"/><stop offset="52%" stop-color="#60A5FA" stop-opacity="0.84"/><stop offset="100%" stop-color="#A78BFA" stop-opacity="0.82"/></linearGradient>""").append('\n')
+        sb.append("""    <linearGradient id="ribbonWall" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#1E4B78" stop-opacity="0.62"/><stop offset="100%" stop-color="#2E2364" stop-opacity="0.60"/></linearGradient>""").append('\n')
+        sb.append("""    <linearGradient id="archGlass" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#34D399" stop-opacity="0.70"/><stop offset="35%" stop-color="#38BDF8" stop-opacity="0.64"/><stop offset="70%" stop-color="#A78BFA" stop-opacity="0.68"/><stop offset="100%" stop-color="#FB7185" stop-opacity="0.72"/></linearGradient>""").append('\n')
+        sb.append("""    <filter id="softBlur" x="-25%" y="-25%" width="150%" height="150%"><feGaussianBlur stdDeviation="14"/></filter>""").append('\n')
+        sb.append("""    <filter id="glowBlur" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="18"/></filter>""").append('\n')
         sb.append("  </defs>\n")
         sb.append("""  <rect width="$w" height="$h" fill="url(#bg)"/>""").append('\n')
+        sb.append("""  <rect width="$w" height="$h" fill="url(#skyHalo1)"/>""").append('\n')
+        sb.append("""  <rect width="$w" height="$h" fill="url(#skyHalo2)"/>""").append('\n')
 
-        // 1. Stepped Day Terraces (adaptive left/right glass wall matching camera yaw!)
-        val tTop = if (darkTheme) "rgba(38,56,84,0.74)" else "rgba(255,255,255,0.88)"
-        val tFront = if (darkTheme) "rgba(20,33,56,0.90)" else "rgba(216,229,244,0.92)"
-        val tSide = if (darkTheme) "rgba(13,22,40,0.90)" else "rgba(202,217,236,0.92)"
-        val tRim = if (darkTheme) "rgba(255,255,255,0.22)" else "rgba(255,255,255,0.95)"
-        val tLabelCol = if (darkTheme) "rgba(203,213,225,0.75)" else "rgba(71,85,105,0.80)"
+        // 1. Chamfered Translucent Frosted-Glass Day Terraces (rounded corners + feathered shadows!)
+        val tRim = if (darkTheme) "rgba(255,255,255,0.28)" else "rgba(255,255,255,0.95)"
+        val tLabelCol = if (darkTheme) "rgba(203,213,225,0.78)" else "rgba(71,85,105,0.82)"
         val showLeftWall = scene.camera.effectiveYawDeg > 0f
 
         scene.terraces.forEach { t ->
-            sb.append("""  <polygon points="${f(t.shadowBL.x)},${f(t.shadowBL.y)} ${f(t.shadowBR.x)},${f(t.shadowBR.y)} ${f(t.shadowFR.x)},${f(t.shadowFR.y)} ${f(t.shadowFL.x)},${f(t.shadowFL.y)}" fill="${if (darkTheme) "rgba(2,6,16,0.38)" else "rgba(15,23,42,0.12)"}"/>""").append('\n')
-            sb.append("""  <polygon points="${f(t.topFL.x)},${f(t.topFL.y)} ${f(t.topFR.x)},${f(t.topFR.y)} ${f(t.botFR.x)},${f(t.botFR.y)} ${f(t.botFL.x)},${f(t.botFL.y)}" fill="$tFront"/>""").append('\n')
+            val cornerPx = 54f * t.topFL.scale.coerceIn(0.8f, 1.15f)
+            val shPath = svgRoundedQuad(t.shadowBL, t.shadowBR, t.shadowFR, t.shadowFL, cornerPx)
+            sb.append("""  <path d="$shPath" fill="${if (darkTheme) "rgba(2,7,20,0.42)" else "rgba(15,23,42,0.12)"}" filter="url(#softBlur)"/>""").append('\n')
+            val frontWall = svgRoundedQuad(t.topFL, t.topFR, t.botFR, t.botFL, 16f)
+            sb.append("""  <path d="$frontWall" fill="url(#terraceWall)"/>""").append('\n')
             if (showLeftWall) {
-                sb.append("""  <polygon points="${f(t.topBL.x)},${f(t.topBL.y)} ${f(t.topFL.x)},${f(t.topFL.y)} ${f(t.botFL.x)},${f(t.botFL.y)} ${f(t.botBL.x)},${f(t.botBL.y)}" fill="$tSide"/>""").append('\n')
+                sb.append("""  <polygon points="${f(t.topBL.x)},${f(t.topBL.y)} ${f(t.topFL.x)},${f(t.topFL.y)} ${f(t.botFL.x)},${f(t.botFL.y)} ${f(t.botBL.x)},${f(t.botBL.y)}" fill="url(#terraceWall)" fill-opacity="0.86"/>""").append('\n')
             } else {
-                sb.append("""  <polygon points="${f(t.topBR.x)},${f(t.topBR.y)} ${f(t.topFR.x)},${f(t.topFR.y)} ${f(t.botFR.x)},${f(t.botFR.y)} ${f(t.botBR.x)},${f(t.botBR.y)}" fill="$tSide"/>""").append('\n')
+                sb.append("""  <polygon points="${f(t.topBR.x)},${f(t.topBR.y)} ${f(t.topFR.x)},${f(t.topFR.y)} ${f(t.botFR.x)},${f(t.botFR.y)} ${f(t.botBR.x)},${f(t.botBR.y)}" fill="url(#terraceWall)" fill-opacity="0.86"/>""").append('\n')
             }
-            sb.append("""  <polygon points="${f(t.topBL.x)},${f(t.topBL.y)} ${f(t.topBR.x)},${f(t.topBR.y)} ${f(t.topFR.x)},${f(t.topFR.y)} ${f(t.topFL.x)},${f(t.topFL.y)}" fill="$tTop" stroke="$tRim" stroke-width="2.5"/>""").append('\n')
+            val topPath = svgRoundedQuad(t.topBL, t.topBR, t.topFR, t.topFL, cornerPx)
+            sb.append("""  <path d="$topPath" fill="url(#terraceTop)" stroke="$tRim" stroke-width="${if (t.isToday) "3.8" else "2.6"}"/>""").append('\n')
             sb.append("""  <text x="${f(t.labelPos.x)}" y="${f(t.labelPos.y)}" fill="$tLabelCol" font-size="30" font-family="sans-serif" font-weight="600" text-anchor="middle" transform="rotate(${f(t.labelAngleDeg)} ${f(t.labelPos.x)} ${f(t.labelPos.y)})">${escXml(t.label)}</text>""").append('\n')
         }
 
-        // 2. Recessed Terrace Glass Rails
+        // 2. Whisper-Thin Recessed Terrace Glass Threads (NO heavy dark trenches!)
         scene.recessedRails.forEach { r ->
             if (r.points.size >= 2) {
-                val pts = r.points.joinToString(" ") { "${f(it.x)},${f(it.y)}" }
-                sb.append("""  <polyline points="$pts" fill="none" stroke="${if (darkTheme) "rgba(6,12,26,0.55)" else "rgba(51,65,85,0.16)"}" stroke-width="18" stroke-linecap="round"/>""").append('\n')
-                sb.append("""  <polyline points="$pts" fill="none" stroke="rgba(148,163,184,0.34)" stroke-width="10" stroke-linecap="round"/>""").append('\n')
+                val pathD = svgSmoothCurve(r.points)
+                val colHex = "#${(r.arc.categoryColorHex and 0xFFFFFFL).toString(16).padStart(6, '0')}"
+                if (r.isFoldedShort) {
+                    sb.append("""  <path d="$pathD" fill="none" stroke="$colHex" stroke-opacity="0.32" stroke-width="6" stroke-linecap="round"/>""").append('\n')
+                } else {
+                    sb.append("""  <path d="$pathD" fill="none" stroke="$colHex" stroke-opacity="0.16" stroke-width="18" stroke-linecap="round"/>""").append('\n')
+                    sb.append("""  <path d="$pathD" fill="none" stroke="$colHex" stroke-opacity="0.38" stroke-width="8.5" stroke-linecap="round"/>""").append('\n')
+                    sb.append("""  <path d="$pathD" fill="none" stroke="rgba(255,255,255,0.36)" stroke-width="2.4" stroke-linecap="round"/>""").append('\n')
+                }
             }
         }
 
-        // 3. Sculpted 3D Time-Ribbon
+        // 3. Seamless Liquid-Glass 3D Time-Ribbon (continuous smooth Bezier — ZERO per-segment quad seams!)
         if (scene.ribbonSamples.size >= 2) {
             val s = scene.ribbonSamples
-            val shadowPoly = (s.map { "${f(it.shadowLeft.x)},${f(it.shadowLeft.y)}" } +
-                s.reversed().map { "${f(it.shadowRight.x)},${f(it.shadowRight.y)}" }).joinToString(" ")
-            sb.append("""  <polygon points="$shadowPoly" fill="${if (darkTheme) "rgba(2,8,20,0.36)" else "rgba(15,23,42,0.14)"}"/>""").append('\n')
-            for (i in 0 until s.lastIndex) {
-                val a = s[i]
-                val b = s[i + 1]
-                sb.append("""  <polygon points="${f(a.rightTop.x)},${f(a.rightTop.y)} ${f(b.rightTop.x)},${f(b.rightTop.y)} ${f(b.rightBase.x)},${f(b.rightBase.y)} ${f(a.rightBase.x)},${f(a.rightBase.y)}" fill="${if (darkTheme) "rgba(56,96,156,0.72)" else "rgba(100,140,196,0.58)"}"/>""").append('\n')
+            val shadowCenters = s.map {
+                ProjectedPoint3D((it.shadowLeft.x + it.shadowRight.x) * 0.5f, (it.shadowLeft.y + it.shadowRight.y) * 0.5f, it.centerTop.scale, it.centerTop.depth)
             }
-            val topPoly = (s.map { "${f(it.leftTop.x)},${f(it.leftTop.y)}" } +
-                s.reversed().map { "${f(it.rightTop.x)},${f(it.rightTop.y)}" }).joinToString(" ")
-            sb.append("""  <polygon points="$topPoly" fill="url(#ribbon)" stroke="rgba(255,255,255,0.65)" stroke-width="3"/>""").append('\n')
+            sb.append("""  <path d="${svgSmoothCurve(shadowCenters)}" fill="none" stroke="${if (darkTheme) "rgba(2,7,20,0.44)" else "rgba(15,23,42,0.14)"}" stroke-width="58" stroke-linecap="round" filter="url(#softBlur)"/>""").append('\n')
+            val leftFront = scene.camera.effectiveYawDeg > 0f
+            val wallTop = if (leftFront) s.map { it.leftTop } else s.map { it.rightTop }
+            val wallBot = if (leftFront) s.map { it.leftBase } else s.map { it.rightBase }
+            val wallD = svgSmoothCurve(wallTop, moveToFirst = true, reversed = false) +
+                svgSmoothCurve(wallBot, moveToFirst = false, reversed = true) + " Z"
+            sb.append("""  <path d="$wallD" fill="url(#ribbonWall)"/>""").append('\n')
+            val centerD = svgSmoothCurve(s.map { it.centerTop })
+            sb.append("""  <path d="$centerD" fill="none" stroke="url(#ribbon)" stroke-opacity="${if (darkTheme) "0.26" else "0.18"}" stroke-width="86" stroke-linecap="round" filter="url(#glowBlur)"/>""").append('\n')
+            val topD = svgSmoothCurve(s.map { it.leftTop }, moveToFirst = true, reversed = false) +
+                svgSmoothCurve(s.map { it.rightTop }, moveToFirst = false, reversed = true) + " Z"
+            sb.append("""  <path d="$topD" fill="url(#ribbon)"/>""").append('\n')
+            sb.append("""  <path d="$centerD" fill="none" stroke="rgba(255,255,255,${if (darkTheme) "0.11" else "0.24"})" stroke-width="32" stroke-linecap="round"/>""").append('\n')
+            sb.append("""  <path d="${svgSmoothCurve(s.map { it.leftTop })}" fill="none" stroke="rgba(255,255,255,${if (darkTheme) "0.74" else "0.94"})" stroke-width="4.2" stroke-linecap="round"/>""").append('\n')
+            sb.append("""  <path d="${svgSmoothCurve(s.map { it.rightTop })}" fill="none" stroke="rgba(255,255,255,${if (darkTheme) "0.34" else "0.60"})" stroke-width="2.6" stroke-linecap="round"/>""").append('\n')
         }
 
-        // 4. Adaptive 3D Frosted-Glass Rainbow Arches + 3D Side Thickness + Curved Terrace Shadows
+        // 4. Radiant Translucent Frosted-Crystal 3D Rainbow Arches + Aurora Glow + Anchor Foot Rings!
         scene.elevatedArches.forEach { arch ->
-            val shPts = arch.shadowCurve.joinToString(" ") { "${f(it.x)},${f(it.y)}" }
-            sb.append("""  <polyline points="$shPts" fill="none" stroke="${if (darkTheme) "rgba(3,7,18,0.36)" else "rgba(15,23,42,0.16)"}" stroke-width="28" stroke-linecap="round"/>""").append('\n')
-            val sidePoly = (arch.outerCurve.map { "${f(it.x)},${f(it.y)}" } +
-                arch.sideWallOuter.reversed().map { "${f(it.x)},${f(it.y)}" }).joinToString(" ")
-            sb.append("""  <polygon points="$sidePoly" fill="${if (darkTheme) "rgba(167,139,250,0.42)" else "rgba(148,163,184,0.36)"}"/>""").append('\n')
-            val archPoly = (arch.outerCurve.map { "${f(it.x)},${f(it.y)}" } +
-                arch.innerCurve.reversed().map { "${f(it.x)},${f(it.y)}" }).joinToString(" ")
-            sb.append("""  <polygon points="$archPoly" fill="url(#archGlass)" stroke="rgba(255,255,255,0.78)" stroke-width="3.5"/>""").append('\n')
+            val shD = svgSmoothCurve(arch.shadowCurve)
+            sb.append("""  <path d="$shD" fill="none" stroke="${if (darkTheme) "rgba(2,6,18,0.40)" else "rgba(15,23,42,0.16)"}" stroke-width="34" stroke-linecap="round" filter="url(#softBlur)"/>""").append('\n')
+            val cCurve = if (arch.centerCurve.size >= 2) arch.centerCurve else arch.outerCurve
+            sb.append("""  <path d="${svgSmoothCurve(cCurve)}" fill="none" stroke="url(#archGlass)" stroke-opacity="${if (darkTheme) "0.42" else "0.26"}" stroke-width="50" stroke-linecap="round" filter="url(#glowBlur)"/>""").append('\n')
+            val sideD = svgSmoothCurve(arch.outerCurve, moveToFirst = true, reversed = false) +
+                svgSmoothCurve(arch.sideWallOuter, moveToFirst = false, reversed = true) + " Z"
+            sb.append("""  <path d="$sideD" fill="url(#archGlass)" fill-opacity="0.46"/>""").append('\n')
+            val archD = svgSmoothCurve(arch.outerCurve, moveToFirst = true, reversed = false) +
+                svgSmoothCurve(arch.innerCurve, moveToFirst = false, reversed = true) + " Z"
+            sb.append("""  <path d="$archD" fill="url(#archGlass)"/>""").append('\n')
+            sb.append("""  <path d="${svgSmoothCurve(arch.outerCurve)}" fill="none" stroke="rgba(255,255,255,0.86)" stroke-width="4.5" stroke-linecap="round"/>""").append('\n')
+            sb.append("""  <path d="${svgSmoothCurve(arch.innerCurve)}" fill="none" stroke="rgba(196,181,253,0.62)" stroke-width="2.8" stroke-linecap="round"/>""").append('\n')
+            arch.startFoot?.let { sf ->
+                sb.append("""  <circle cx="${f(sf.x)}" cy="${f(sf.y)}" r="14" fill="rgba(110,231,183,0.45)"/><circle cx="${f(sf.x)}" cy="${f(sf.y)}" r="6" fill="#FFFFFF"/>""").append('\n')
+            }
+            arch.endFoot?.let { ef ->
+                sb.append("""  <circle cx="${f(ef.x)}" cy="${f(ef.y)}" r="14" fill="rgba(253,164,175,0.45)"/><circle cx="${f(ef.x)}" cy="${f(ef.y)}" r="6" fill="#FFFFFF"/>""").append('\n')
+            }
         }
 
-        // 5. `此刻 HH:mm` Frosted Glass Blade
+        // 5. Rounded Frosted Crystal `此刻 HH:mm` Glass Blade
         scene.nowBlade?.let { b ->
-            sb.append("""  <line x1="${f(b.seamLeft.x)}" y1="${f(b.seamLeft.y)}" x2="${f(b.seamRight.x)}" y2="${f(b.seamRight.y)}" stroke="#38BDF8" stroke-width="8" stroke-linecap="round"/>""").append('\n')
-            sb.append("""  <polygon points="${f(b.bottomLeft.x)},${f(b.bottomLeft.y)} ${f(b.bottomRight.x)},${f(b.bottomRight.y)} ${f(b.topRight.x)},${f(b.topRight.y)} ${f(b.topLeft.x)},${f(b.topLeft.y)}" fill="${if (darkTheme) "rgba(186,230,253,0.42)" else "rgba(255,255,255,0.74)"}" stroke="rgba(255,255,255,0.85)" stroke-width="3"/>""").append('\n')
+            sb.append("""  <line x1="${f(b.bottomLeft.x)}" y1="${f(b.bottomLeft.y)}" x2="${f(b.bottomRight.x)}" y2="${f(b.bottomRight.y)}" stroke="#38BDF8" stroke-opacity="0.30" stroke-width="32" stroke-linecap="round" filter="url(#softBlur)"/>""").append('\n')
+            sb.append("""  <line x1="${f(b.seamLeft.x)}" y1="${f(b.seamLeft.y)}" x2="${f(b.seamRight.x)}" y2="${f(b.seamRight.y)}" stroke="#38BDF8" stroke-width="9" stroke-linecap="round"/>""").append('\n')
+            val bladeD = svgRoundedQuad(b.bottomLeft, b.bottomRight, b.topRight, b.topLeft, 30f)
+            sb.append("""  <path d="$bladeD" fill="${if (darkTheme) "rgba(186,230,253,0.34)" else "rgba(255,255,255,0.78)"}" stroke="rgba(255,255,255,0.78)" stroke-width="3.2"/>""").append('\n')
             sb.append("""  <text x="${f(b.centerAnchor.x)}" y="${f(b.centerAnchor.y)}" fill="${if (darkTheme) "#F0F9FF" else "#0C4A6E"}" font-size="34" font-family="monospace" font-weight="800" text-anchor="middle" transform="rotate(${f(b.bladeAngleDeg)} ${f(b.centerAnchor.x)} ${f(b.centerAnchor.y)})">${escXml(b.label)}</text>""").append('\n')
         }
 
@@ -576,6 +768,11 @@ class Sculpted3DEngineTest {
             val anchor = if (b.labelAlignRight) "end" else "start"
             val textCol = if (darkTheme) "#E2E8F0" else "#0F172A"
             val clockCol = if (darkTheme) "#94A3B8" else "#475569"
+            val estW = (b.shortTitle.length * 32f).coerceAtLeast(108f) + 34f
+            val pillX = if (b.labelAlignRight) b.labelPos.x - estW + 16f else b.labelPos.x - 18f
+            val pillFill = if (darkTheme) "rgba(10,20,40,0.62)" else "rgba(248,251,255,0.80)"
+            val pillStroke = if (darkTheme) "rgba(255,255,255,0.14)" else "rgba(148,163,184,0.22)"
+            sb.append("""  <rect x="${f(pillX)}" y="${f(b.labelPos.y - 30f)}" width="${f(estW)}" height="80" rx="24" fill="$pillFill" stroke="$pillStroke" stroke-width="2"/>""").append('\n')
             sb.append("""  <text x="${f(b.labelPos.x)}" y="${f(b.labelPos.y)}" fill="$clockCol" font-size="28" font-family="monospace" font-weight="700" text-anchor="$anchor">${escXml(b.clockLabel)}</text>""").append('\n')
             sb.append("""  <text x="${f(b.labelPos.x)}" y="${f(b.labelPos.y + 34f)}" fill="$textCol" font-size="31" font-family="sans-serif" font-weight="700" text-anchor="$anchor">${escXml(b.shortTitle)}</text>""").append('\n')
         }

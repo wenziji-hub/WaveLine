@@ -247,31 +247,36 @@ data class VerticalFlowResolution(
 )
 
 enum class ZoomAdaptiveSpanState {
-    /** Projected span is too short (< minBridgeSpanPx) -> folds flush onto the wave spine and exits bridge pool. */
+    /** Projected span is too short (< minBridgeSpanPx & crowded or < lonelyMinSpanPx) -> whisper-thin micro-band on spine. */
     FOLDED_SHORT,
-    /** Projected span is inside the golden display window -> active in planar Star Bridge pool. */
+    /** Projected span is inside the golden display window (or uncrowded lonely bridge) -> active Star Bridge. */
     ACTIVE_BRIDGE,
-    /** Projected span is wider than viewport window (> maxBridgeSpanPx) -> exits bridge pool into endpoint portals. */
-    PORTAL_WIDE
+    /** Projected span is wider than viewport window (> maxBridgeSpanPx) or encloses viewport -> completely hidden (zero portal hooks). */
+    HIDDEN_WIDE
 }
 
 data class ZoomAdaptiveBridgeFilterConfig(
     val minBridgeSpanPx: Float,
     val maxBridgeSpanPx: Float,
-    val hysteresisRatio: Float = 0.10f
+    val hysteresisRatio: Float = 0.10f,
+    val lonelyMinSpanPx: Float = 0f,
+    val viewportStartPx: Float? = null,
+    val viewportEndPx: Float? = null,
+    val viewportEnclosurePadPx: Float = 0f,
+    val viewportEnclosureSpanRatio: Float = 0.66f
 )
 
 data class ZoomAdaptiveHorizontalResult(
     val resolvedBridges: List<ResolvedHorizontalBridge>,
     val foldedShortArcs: List<WaveSpanArcLayout>,
-    val portalWideArcs: List<WaveSpanArcLayout>,
+    val hiddenWideArcs: List<WaveSpanArcLayout>,
     val spanStates: Map<Long, ZoomAdaptiveSpanState>
 )
 
 data class ZoomAdaptiveVerticalResult(
     val resolvedBridges: List<ResolvedVerticalBridge>,
     val foldedShortArcs: List<WaveSpanArcLayout>,
-    val portalWideArcs: List<WaveSpanArcLayout>,
+    val hiddenWideArcs: List<WaveSpanArcLayout>,
     val spanStates: Map<Long, ZoomAdaptiveSpanState>
 )
 
@@ -3836,6 +3841,55 @@ object StarBridgeGeometry {
     }
 
     /**
+     * Computes the v8.1.0 Dynamic Zoom-Coupled Golden Window with ±10% hysteresis,
+     * contextual lonely-bridge floor (`50dp`), and viewport-enclosure wall rule parameters:
+     * - Upper bound (`maxBridgeSpanPx`): `~0.78 × viewportAxisPx` at `zoom <= 1.0`, tightening smoothly
+     *   to `~0.62 × viewportAxisPx` as user stretches toward `2.5x`.
+     * - Lower bound (`minBridgeSpanPx`): `max(88dp, 0.165 × viewportAxisPx)` in vertical 2D or
+     *   `max(78dp, 0.195 × viewportAxisPx)` in horizontal 2D, rising smoothly when `zoom < 1.0`
+     *   (`× (1 + (1 - zoom) * 0.48)`) so shrinking hides short 1/2/3-slot bridges while macro spans bloom.
+     */
+    fun computeDynamicZoomFilterConfig(
+        viewportAxisPx: Float,
+        zoomScale: Float,
+        densityScale: Float,
+        isVertical: Boolean,
+        viewportStartPx: Float? = null,
+        viewportEndPx: Float? = null
+    ): ZoomAdaptiveBridgeFilterConfig {
+        val safeDensity = densityScale.coerceAtLeast(0.75f)
+        val safeViewport = viewportAxisPx.coerceAtLeast(220f * safeDensity)
+        val safeZoom = zoomScale.coerceIn(0.32f, 2.50f)
+
+        val baseMin = if (isVertical) {
+            max(88f * safeDensity, 0.165f * safeViewport)
+        } else {
+            max(78f * safeDensity, 0.195f * safeViewport)
+        }
+        val shrinkBoost = if (safeZoom < 1f) {
+            1f + (1f - safeZoom) * 0.48f
+        } else {
+            1f
+        }
+        val minSpan = baseMin * shrinkBoost
+
+        val stretchT = ((safeZoom - 1f) / 1.5f).coerceIn(0f, 1f)
+        val maxRatio = 0.78f - 0.16f * stretchT // 0.78 at <=1.0x -> 0.62 at 2.5x
+        val maxSpan = max(safeViewport * maxRatio, minSpan * 1.45f)
+
+        return ZoomAdaptiveBridgeFilterConfig(
+            minBridgeSpanPx = minSpan,
+            maxBridgeSpanPx = maxSpan,
+            hysteresisRatio = 0.10f,
+            lonelyMinSpanPx = 50f * safeDensity,
+            viewportStartPx = viewportStartPx,
+            viewportEndPx = viewportEndPx,
+            viewportEnclosurePadPx = 12f * safeDensity,
+            viewportEnclosureSpanRatio = 0.66f
+        )
+    }
+
+    /**
      * Hysteresis-stabilized zoom window classifier (±10% deadband by default) so pinching near
      * a threshold never causes bridges to strobe in and out of the active Star Bridge pool.
      */
@@ -3853,33 +3907,149 @@ object StarBridgeGeometry {
         return when (previousState) {
             ZoomAdaptiveSpanState.ACTIVE_BRIDGE -> when {
                 spanPx < minExit -> ZoomAdaptiveSpanState.FOLDED_SHORT
-                spanPx > maxExit -> ZoomAdaptiveSpanState.PORTAL_WIDE
+                spanPx > maxExit -> ZoomAdaptiveSpanState.HIDDEN_WIDE
                 else -> ZoomAdaptiveSpanState.ACTIVE_BRIDGE
             }
             ZoomAdaptiveSpanState.FOLDED_SHORT -> when {
-                spanPx > maxExit -> ZoomAdaptiveSpanState.PORTAL_WIDE
+                spanPx > maxExit -> ZoomAdaptiveSpanState.HIDDEN_WIDE
                 spanPx >= minEnter -> ZoomAdaptiveSpanState.ACTIVE_BRIDGE
                 else -> ZoomAdaptiveSpanState.FOLDED_SHORT
             }
-            ZoomAdaptiveSpanState.PORTAL_WIDE -> when {
+            ZoomAdaptiveSpanState.HIDDEN_WIDE -> when {
                 spanPx < minExit -> ZoomAdaptiveSpanState.FOLDED_SHORT
                 spanPx <= maxEnter -> ZoomAdaptiveSpanState.ACTIVE_BRIDGE
-                else -> ZoomAdaptiveSpanState.PORTAL_WIDE
+                else -> ZoomAdaptiveSpanState.HIDDEN_WIDE
             }
             null -> when {
                 spanPx < minEnter -> ZoomAdaptiveSpanState.FOLDED_SHORT
-                spanPx > maxEnter -> ZoomAdaptiveSpanState.PORTAL_WIDE
+                spanPx > maxEnter -> ZoomAdaptiveSpanState.HIDDEN_WIDE
                 else -> ZoomAdaptiveSpanState.ACTIVE_BRIDGE
             }
         }
     }
 
+    private data class SpanClassificationPartition(
+        val foldedShort: List<WaveSpanArcLayout>,
+        val activeRaw: List<WaveSpanArcLayout>,
+        val hiddenWide: List<WaveSpanArcLayout>,
+        val updatedStates: Map<Long, ZoomAdaptiveSpanState>
+    )
+
+    /**
+     * Subdivided v8.1.0 Zoom-Adaptive Span Classifier:
+     * 1. Focus override: explicitly focused span stays [ZoomAdaptiveSpanState.ACTIVE_BRIDGE].
+     * 2. Viewport-Enclosure Wall Rule: non-focused bridge whose BOTH endpoints lie off-screen
+     *    (`startPos < visStart - pad && endPos > visEnd + pad`) AND `spanPx > 0.66 × viewportAxisPx`
+     *    is classified as [ZoomAdaptiveSpanState.HIDDEN_WIDE] (no disembodied wall across screen).
+     * 3. Dynamic zoom-coupled golden window with ±10% hysteresis (`FOLDED_SHORT` / `ACTIVE_BRIDGE` / `HIDDEN_WIDE`).
+     * 4. Contextual Lonely-Bridge Protection: if a short bridge has `spanPx in [lonelyMinSpanPx, minBridgeSpanPx)`
+     *    AND is completely uncrowded (no larger surviving active bridge overlaps/encloses it AND no surviving
+     *    active bridge crosses it), keep it visible as [ZoomAdaptiveSpanState.ACTIVE_BRIDGE]!
+     */
+    private fun partitionZoomAdaptiveSpans(
+        allSpanArcs: List<WaveSpanArcLayout>,
+        spanPixelBounds: Map<Long, Pair<Float, Float>>,
+        previousStates: Map<Long, ZoomAdaptiveSpanState>,
+        filterConfig: ZoomAdaptiveBridgeFilterConfig,
+        focusedTaskId: Long?
+    ): SpanClassificationPartition {
+        data class SpanEntry(
+            val arc: WaveSpanArcLayout,
+            val lo: Float,
+            val hi: Float,
+            val spanPx: Float
+        )
+
+        val entries = ArrayList<SpanEntry>(allSpanArcs.size)
+        val updatedStates = LinkedHashMap<Long, ZoomAdaptiveSpanState>(allSpanArcs.size)
+
+        val visStart = filterConfig.viewportStartPx
+        val visEnd = filterConfig.viewportEndPx
+        val hasViewport = visStart != null && visEnd != null && visEnd > visStart + 1f
+        val viewportSpan = if (hasViewport) (visEnd!! - visStart!!) else 0f
+        val enclosurePad = filterConfig.viewportEnclosurePadPx.coerceAtLeast(0f)
+        val enclosureMinSpan = viewportSpan * filterConfig.viewportEnclosureSpanRatio
+        val h = filterConfig.hysteresisRatio.coerceIn(0f, 0.35f)
+
+        // Pass 1: Focus Override + Viewport-Enclosure Wall Rule + ±10% Hysteresis Window
+        for (arc in allSpanArcs) {
+            val bounds = spanPixelBounds[arc.taskId]
+            val lo = if (bounds != null) min(bounds.first, bounds.second) else 0f
+            val hi = if (bounds != null) max(bounds.first, bounds.second) else 0f
+            val spanPx = (hi - lo).coerceAtLeast(0f)
+            entries.add(SpanEntry(arc, lo, hi, spanPx))
+
+            val isFocused = focusedTaskId != null && arc.taskId == focusedTaskId
+            val state = when {
+                isFocused && spanPx > 1f -> ZoomAdaptiveSpanState.ACTIVE_BRIDGE
+                hasViewport &&
+                    lo < visStart!! - enclosurePad &&
+                    hi > visEnd!! + enclosurePad &&
+                    spanPx > enclosureMinSpan -> ZoomAdaptiveSpanState.HIDDEN_WIDE
+                else -> classifySpanWithHysteresis(
+                    spanPx = spanPx,
+                    previousState = previousStates[arc.taskId],
+                    config = filterConfig
+                )
+            }
+            updatedStates[arc.taskId] = state
+        }
+
+        // Pass 2: Contextual Lonely-Bridge Protection for uncrowded short bridges in [lonelyMinSpanPx, minBridgeSpanPx)
+        val lonelyMin = filterConfig.lonelyMinSpanPx
+        if (lonelyMin > 1f) {
+            val activeEntries = entries.filterTo(ArrayList()) {
+                updatedStates[it.arc.taskId] == ZoomAdaptiveSpanState.ACTIVE_BRIDGE
+            }
+            val lonelyCandidates = entries.filter { entry ->
+                if (updatedStates[entry.arc.taskId] != ZoomAdaptiveSpanState.FOLDED_SHORT) return@filter false
+                val floor = if (previousStates[entry.arc.taskId] == ZoomAdaptiveSpanState.ACTIVE_BRIDGE) {
+                    lonelyMin * (1f - h)
+                } else {
+                    lonelyMin
+                }
+                entry.spanPx >= floor
+            }.sortedWith(
+                compareByDescending<SpanEntry> { it.spanPx }
+                    .thenBy { it.lo }
+                    .thenBy { it.arc.taskId }
+            )
+
+            for (cand in lonelyCandidates) {
+                val blockedByLargerOverlap = activeEntries.any { other ->
+                    other.hi > cand.lo + ENDPOINT_EPS && cand.hi > other.lo + ENDPOINT_EPS &&
+                        other.spanPx >= cand.spanPx - ENDPOINT_EPS
+                }
+                val blockedByCrossing = activeEntries.any { other ->
+                    strictlyInterleaves(other.lo, other.hi, cand.lo, cand.hi)
+                }
+                if (!blockedByLargerOverlap && !blockedByCrossing) {
+                    updatedStates[cand.arc.taskId] = ZoomAdaptiveSpanState.ACTIVE_BRIDGE
+                    activeEntries.add(cand)
+                }
+            }
+        }
+
+        // Pass 3: Partition preserving original arc order
+        val foldedShort = ArrayList<WaveSpanArcLayout>()
+        val activeRaw = ArrayList<WaveSpanArcLayout>()
+        val hiddenWide = ArrayList<WaveSpanArcLayout>()
+        for (arc in allSpanArcs) {
+            when (updatedStates[arc.taskId]) {
+                ZoomAdaptiveSpanState.FOLDED_SHORT -> foldedShort.add(arc)
+                ZoomAdaptiveSpanState.ACTIVE_BRIDGE -> activeRaw.add(arc)
+                ZoomAdaptiveSpanState.HIDDEN_WIDE, null -> hiddenWide.add(arc)
+            }
+        }
+        return SpanClassificationPartition(foldedShort, activeRaw, hiddenWide, updatedStates)
+    }
+
     /**
      * Zoom-Adaptive Horizontal Star Bridge pipeline:
-     * 1. Classifies every paired span against `[minBridgeSpanPx, maxBridgeSpanPx]` with ±10% hysteresis.
+     * 1. Subdivided classification: dynamic golden window with ±10% hysteresis, Viewport-Enclosure Wall Rule,
+     *    and Contextual Lonely-Bridge Protection.
      * 2. Re-runs 2-page planar side & concentric tier assignment ONLY on the surviving active pool ->
-     *    when competing bridges fold short or widen into portals, formerly crossing spans AUTOMATICALLY
-     *    uncross and bloom into soaring Star Bridges!
+     *    when competing wide/short bridges hide, formerly crossing & middle-layer spans AUTOMATICALLY bloom!
      * 3. Runs [resolveHorizontalRegularBridges] on the active pool, strictly enforcing the `<= 2` inner-contained-layers
      *    invariant across ALL zoom levels!
      */
@@ -3907,29 +4077,20 @@ object StarBridgeGeometry {
             return ZoomAdaptiveHorizontalResult(emptyList(), emptyList(), emptyList(), emptyMap())
         }
 
-        val updatedStates = LinkedHashMap<Long, ZoomAdaptiveSpanState>(allSpanArcs.size)
-        val foldedShort = ArrayList<WaveSpanArcLayout>()
-        val activeRaw = ArrayList<WaveSpanArcLayout>()
-        val portalWide = ArrayList<WaveSpanArcLayout>()
-
-        for (arc in allSpanArcs) {
-            val bounds = spanPixelBounds[arc.taskId]
-            val spanPx = if (bounds != null) abs(bounds.second - bounds.first) else 0f
-            val state = classifySpanWithHysteresis(
-                spanPx = spanPx,
-                previousState = previousStates[arc.taskId],
-                config = filterConfig
-            )
-            updatedStates[arc.taskId] = state
-            when (state) {
-                ZoomAdaptiveSpanState.FOLDED_SHORT -> foldedShort.add(arc)
-                ZoomAdaptiveSpanState.ACTIVE_BRIDGE -> activeRaw.add(arc)
-                ZoomAdaptiveSpanState.PORTAL_WIDE -> portalWide.add(arc)
-            }
-        }
+        val partition = partitionZoomAdaptiveSpans(
+            allSpanArcs = allSpanArcs,
+            spanPixelBounds = spanPixelBounds,
+            previousStates = previousStates,
+            filterConfig = filterConfig,
+            focusedTaskId = focusedTaskId
+        )
+        val foldedShort = partition.foldedShort
+        val activeRaw = partition.activeRaw
+        val hiddenWide = partition.hiddenWide
+        val updatedStates = partition.updatedStates
 
         if (activeRaw.isEmpty()) {
-            return ZoomAdaptiveHorizontalResult(emptyList(), foldedShort, portalWide, updatedStates)
+            return ZoomAdaptiveHorizontalResult(emptyList(), foldedShort, hiddenWide, updatedStates)
         }
 
         if (!solveSkyBridges) {
@@ -3968,7 +4129,7 @@ object StarBridgeGeometry {
                     isOverflowFolded = normalizedArc.isOverflowFolded
                 )
             }
-            return ZoomAdaptiveHorizontalResult(lightweight, foldedShort, portalWide, updatedStates)
+            return ZoomAdaptiveHorizontalResult(lightweight, foldedShort, hiddenWide, updatedStates)
         }
 
         // Normalize previously-long spans that shrunk into active bridge window so track/morph lanes stay compact (0..2)
@@ -4014,17 +4175,17 @@ object StarBridgeGeometry {
         return ZoomAdaptiveHorizontalResult(
             resolvedBridges = resolvedBridges,
             foldedShortArcs = foldedShort,
-            portalWideArcs = portalWide,
+            hiddenWideArcs = hiddenWide,
             spanStates = updatedStates
         )
     }
 
     /**
      * Zoom-Adaptive Vertical Star Bridge pipeline (single left cosmic sky):
-     * 1. Classifies every paired span against `[minBridgeSpanPx, maxBridgeSpanPx]` with ±10% hysteresis.
+     * 1. Subdivided classification: dynamic golden window with ±10% hysteresis, Viewport-Enclosure Wall Rule,
+     *    and Contextual Lonely-Bridge Protection.
      * 2. Solves crossings & strict `<= 2` inner-contained-layers ONLY on the surviving active pool ->
-     *    when competing spans fold short or turn into wide portals, formerly crossing vertical spans
-     *    AUTOMATICALLY uncross and soar into crisp left-sky Star Bridges!
+     *    when competing wide/short bridges hide, formerly crossing & middle-layer spans AUTOMATICALLY bloom!
      */
     fun resolveZoomAdaptiveVerticalSpans(
         allSpanArcs: List<WaveSpanArcLayout>,
@@ -4050,29 +4211,20 @@ object StarBridgeGeometry {
             return ZoomAdaptiveVerticalResult(emptyList(), emptyList(), emptyList(), emptyMap())
         }
 
-        val updatedStates = LinkedHashMap<Long, ZoomAdaptiveSpanState>(allSpanArcs.size)
-        val foldedShort = ArrayList<WaveSpanArcLayout>()
-        val activeRaw = ArrayList<WaveSpanArcLayout>()
-        val portalWide = ArrayList<WaveSpanArcLayout>()
-
-        for (arc in allSpanArcs) {
-            val bounds = spanPixelBounds[arc.taskId]
-            val spanPx = if (bounds != null) abs(bounds.second - bounds.first) else 0f
-            val state = classifySpanWithHysteresis(
-                spanPx = spanPx,
-                previousState = previousStates[arc.taskId],
-                config = filterConfig
-            )
-            updatedStates[arc.taskId] = state
-            when (state) {
-                ZoomAdaptiveSpanState.FOLDED_SHORT -> foldedShort.add(arc)
-                ZoomAdaptiveSpanState.ACTIVE_BRIDGE -> activeRaw.add(arc)
-                ZoomAdaptiveSpanState.PORTAL_WIDE -> portalWide.add(arc)
-            }
-        }
+        val partition = partitionZoomAdaptiveSpans(
+            allSpanArcs = allSpanArcs,
+            spanPixelBounds = spanPixelBounds,
+            previousStates = previousStates,
+            filterConfig = filterConfig,
+            focusedTaskId = focusedTaskId
+        )
+        val foldedShort = partition.foldedShort
+        val activeRaw = partition.activeRaw
+        val hiddenWide = partition.hiddenWide
+        val updatedStates = partition.updatedStates
 
         if (activeRaw.isEmpty()) {
-            return ZoomAdaptiveVerticalResult(emptyList(), foldedShort, portalWide, updatedStates)
+            return ZoomAdaptiveVerticalResult(emptyList(), foldedShort, hiddenWide, updatedStates)
         }
 
         if (!solveSkyBridges) {
@@ -4109,7 +4261,7 @@ object StarBridgeGeometry {
                     isOverflowFolded = normalizedArc.isOverflowFolded
                 )
             }
-            return ZoomAdaptiveVerticalResult(lightweight, foldedShort, portalWide, updatedStates)
+            return ZoomAdaptiveVerticalResult(lightweight, foldedShort, hiddenWide, updatedStates)
         }
 
         val normalizedActive = activeRaw.mapIndexed { idx, arc ->
@@ -4141,7 +4293,7 @@ object StarBridgeGeometry {
         return ZoomAdaptiveVerticalResult(
             resolvedBridges = resolvedBridges,
             foldedShortArcs = foldedShort,
-            portalWideArcs = portalWide,
+            hiddenWideArcs = hiddenWide,
             spanStates = updatedStates
         )
     }

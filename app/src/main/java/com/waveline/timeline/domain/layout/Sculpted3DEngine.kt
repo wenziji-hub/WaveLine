@@ -28,7 +28,7 @@ data class Camera3DConfig(
     val scrollWorldY: Float,
     val zoomScale: Float = 1f,
     val basePitchDeg: Float = 32f,
-    val baseYawDeg: Float = -8.5f,
+    val baseYawDeg: Float = -6.0f,
     val dragYawDeg: Float = 0f,
     val gyroYawDeg: Float = 0f,
     val gyroPitchDeg: Float = 0f,
@@ -36,7 +36,7 @@ data class Camera3DConfig(
 ) {
     val effectivePitchDeg: Float get() = (basePitchDeg + gyroPitchDeg).coerceIn(22f, 44f)
     val effectiveYawDeg: Float get() = (baseYawDeg + dragYawDeg + gyroYawDeg).coerceIn(-34f, 22f)
-    val screenOriginX: Float get() = viewportWidthPx * 0.46f
+    val screenOriginX: Float get() = viewportWidthPx * 0.48f
     val screenOriginY: Float get() = viewportHeightPx * 0.46f
 }
 
@@ -109,14 +109,19 @@ data class Arch3D(
     val innerCurve: List<ProjectedPoint3D>,
     val sideWallOuter: List<ProjectedPoint3D>,
     val shadowCurve: List<ProjectedPoint3D>,
-    val progressPoint: ProjectedPoint3D?
+    val progressPoint: ProjectedPoint3D?,
+    val centerCurve: List<ProjectedPoint3D> = emptyList(),
+    val groundBaseCurve: List<ProjectedPoint3D> = emptyList(),
+    val startFoot: ProjectedPoint3D? = outerCurve.firstOrNull(),
+    val endFoot: ProjectedPoint3D? = outerCurve.lastOrNull()
 )
 
 data class RecessedRail3D(
     val arc: WaveSpanArcLayout,
     val isFocused: Boolean,
     val points: List<ProjectedPoint3D>,
-    val progressPoint: ProjectedPoint3D?
+    val progressPoint: ProjectedPoint3D?,
+    val isFoldedShort: Boolean = false
 )
 
 data class Beacon3D(
@@ -141,7 +146,8 @@ data class Beacon3D(
     val headCenter: ProjectedPoint3D,
     val labelPos: GeoPoint,
     val labelAlignRight: Boolean,
-    val labelAlpha: Float
+    val labelAlpha: Float,
+    val focalBloom: Float = 0f
 )
 
 data class MiniMapDot3D(
@@ -155,7 +161,10 @@ data class MiniMapDot3D(
 data class Adaptive3DArchSelection(
     val elevatedArcs: List<WaveSpanArcLayout>,
     val recessedArcs: List<WaveSpanArcLayout>,
-    val elevatedTaskIds: Set<Long>
+    val elevatedTaskIds: Set<Long>,
+    val hiddenWideArcs: List<WaveSpanArcLayout> = emptyList(),
+    val foldedShortArcs: List<WaveSpanArcLayout> = emptyList(),
+    val spanStates: Map<Long, ZoomAdaptiveSpanState> = emptyMap()
 )
 
 data class StageWorldGeometry3D(
@@ -179,28 +188,31 @@ data class Scene3DSnapshot(
     val elevatedArchTaskIds: Set<Long>,
     val miniMapDots: List<MiniMapDot3D>,
     val nowNormalizedPos: Float,
-    val dateAnchors: List<TimelineDateAnchor>
+    val dateAnchors: List<TimelineDateAnchor>,
+    val exitingArches: List<Arch3D> = emptyList(),
+    val spanStates: Map<Long, ZoomAdaptiveSpanState> = emptyMap(),
+    val hiddenWideTaskIds: Set<Long> = emptySet()
 )
 
 /**
- * Pure Kotlin 3D architectural stage engine for WaveLine v8.0「浮光时台 · 立体浮雕时间舞台」:
+ * Pure Kotlin 3D architectural stage engine for WaveLine v8.1「浮光时台 · 立体浮雕时间舞台」:
  * - Zero Android / Compose / AWT dependencies -> 100% JVM unit-testable and reusable for
  *   offline preview export AND 120fps Android DrawScope rendering!
- * - Telephoto gentle oblique projection (`pitch ~32°`, `yaw ~-15°`, `0.84x..1.09x` scale)
+ * - Telephoto gentle oblique projection (`pitch ~32°`, `yaw ~-8.5°`, `0.84x..1.09x` scale)
  *   for effortless eye comfort & zero text distortion.
- * - Human-attention, viewport & zoom-adaptive 3D arch selector (strictly <= 2 non-crossing
- *   arches at a time, velocity-dampened, hysteresis-stabilized, automatic uncrossing!).
+ * - 3D-specialized Zoom-Adaptive + Contextual Lonely Protection + Viewport-Enclosure Wall Rule
+ *   + Crossing-Free + Strict `<= 2` Inner-Layers + Focus-Override arch selector.
  */
 object Sculpted3DEngine {
 
-    const val RIBBON_HALF_WIDTH_DP = 15.5f
-    const val RIBBON_TOP_Z_DP = 8.5f
+    const val RIBBON_HALF_WIDTH_DP = 12.5f
+    const val RIBBON_TOP_Z_DP = 7.5f
     const val TERRACE_HALF_WIDTH_DP = 164f
-    const val TERRACE_THICKNESS_DP = 22f
+    const val TERRACE_THICKNESS_DP = 13.5f
     const val BASE_RIBBON_AMPLITUDE_DP = 52f
-    const val NORMAL_BEACON_HOVER_DP = 26f
-    const val PRIORITY_BEACON_HOVER_DP = 39f
-    const val FOCAL_BAND_RADIUS_DP = 82f
+    const val NORMAL_BEACON_HOVER_DP = 25f
+    const val PRIORITY_BEACON_HOVER_DP = 38f
+    const val FOCAL_BAND_RADIUS_DP = 112f
     const val FLING_DAMPEN_VELOCITY_DP_S = 750f
     const val MAX_AMBIENT_3D_ARCHES = 2
 
@@ -405,13 +417,15 @@ object Sculpted3DEngine {
     }
 
     /**
-     * Human-attention, viewport & zoom-adaptive 3D Arch Selection Algorithm.
-     * - NEVER shows all arches at once!
-     * - Dampens ambient elevation during fast fling (`>= 750dp/s`) to prevent flicker.
-     * - Applies ±10% zoom/span window hysteresis so arches never strobe near edges.
-     * - Enforces strict max budget (`<= 2` ambient arches; `<= 1` focused-only when toggle is off).
-     * - Strictly non-crossing & `<= 2` inner-contained-layers invariant; automatically elevates
-     *   formerly blocked crossing spans once competing arches leave the focal window!
+     * 3D-Specialized Subdivided Zoom-Adaptive Arch Selection Algorithm (v8.1.0):
+     * - Dynamic Zoom-Coupled 3D Golden Window (with ±10% hysteresis):
+     *   - Zooming IN tightens upper ceiling (`0.78 -> 0.60 × visibleWorldSpan`) + Viewport-Enclosure Wall Rule
+     *     hides overly wide arches (`HIDDEN_WIDE` -> completely hidden, zero wall/rail!) and unlocks inner/crossing arches!
+     *   - Zooming OUT lifts lower floor (`× (1 + (1 - zoom) * 0.48)`) so short crowded spans fold into whisper-thin
+     *     recessed terrace threads (`FOLDED_SHORT`) while macro cross-day arches bloom!
+     * - Contextual Lonely-Arch Protection: preserves uncrowded short spans (`[44dp, minEnterDp)`) on sparse timelines.
+     * - Focus Override: explicitly focused task ALWAYS elevates regardless of zoom window or ambient toggle.
+     * - Strictly non-crossing & strict `<= 2` inner-contained-layers invariant + human-attention budget (`<= 2` ambient).
      */
     fun selectAdaptive3DArches(
         allSpanArcs: List<WaveSpanArcLayout>,
@@ -423,20 +437,106 @@ object Sculpted3DEngine {
         focalColumnTaskIds: Set<Long>,
         showFloatingArches: Boolean,
         previousElevatedTaskIds: Set<Long>,
-        nowMillis: Long
+        nowMillis: Long,
+        zoomScale: Float = 1f,
+        previousSpanStates: Map<Long, ZoomAdaptiveSpanState> = emptyMap()
     ): Adaptive3DArchSelection {
         if (allSpanArcs.isEmpty()) {
             return Adaptive3DArchSelection(emptyList(), emptyList(), emptySet())
         }
 
         val isFastFling = abs(scrollVelocityDpPerSec) >= FLING_DAMPEN_VELOCITY_DP_S
-        val minEnterDp = 48f
-        val minExitDp = minEnterDp * 0.90f
-        val maxEnterDp = max(viewportVisibleWorldSpan * 0.95f, 340f)
-        val maxExitDp = maxEnterDp * 1.10f
-        val focalHalfWindow = viewportVisibleWorldSpan * 0.46f
+        val safeZoom = zoomScale.coerceIn(0.32f, 2.50f)
+        val safeVisibleSpan = viewportVisibleWorldSpan.coerceAtLeast(320f)
+        val hysteresis = 0.10f
+
+        val baseMinDp = max(78f, safeVisibleSpan * 0.095f)
+        val shrinkBoost = if (safeZoom < 1f) 1f + (1f - safeZoom) * 0.65f else 1f
+        val minEnterDp = baseMinDp * shrinkBoost
+        val lonelyMinDp = 42f
+
+        val stretchT = ((safeZoom - 1f) / 1.2f).coerceIn(0f, 1f)
+        val maxRatio = 0.76f - 0.22f * stretchT // 0.76 at <=1.0x -> 0.54 at 2.2x
+        val maxEnterDp = max(safeVisibleSpan * maxRatio, minEnterDp * 1.45f)
+
+        val filterConfig = ZoomAdaptiveBridgeFilterConfig(
+            minBridgeSpanPx = minEnterDp,
+            maxBridgeSpanPx = maxEnterDp,
+            hysteresisRatio = hysteresis,
+            lonelyMinSpanPx = lonelyMinDp,
+            viewportStartPx = scrollWorldY - safeVisibleSpan * 0.46f,
+            viewportEndPx = scrollWorldY + safeVisibleSpan * 0.46f,
+            viewportEnclosurePadPx = 14f,
+            viewportEnclosureSpanRatio = 0.66f
+        )
+
+        val focalHalfWindow = safeVisibleSpan * 0.48f
         val focalLo = scrollWorldY - focalHalfWindow
         val focalHi = scrollWorldY + focalHalfWindow
+
+        data class SpanItem(
+            val arc: WaveSpanArcLayout,
+            val sy: Float,
+            val ey: Float,
+            val spanDp: Float
+        )
+
+        val items = ArrayList<SpanItem>(allSpanArcs.size)
+        val updatedStates = LinkedHashMap<Long, ZoomAdaptiveSpanState>(allSpanArcs.size)
+        val visStart = filterConfig.viewportStartPx!!
+        val visEnd = filterConfig.viewportEndPx!!
+        val enclosureMinSpan = (visEnd - visStart) * filterConfig.viewportEnclosureSpanRatio
+
+        // Pass 1: Classify every 3D span with Focus Override + Viewport-Enclosure Wall Rule + ±10% hysteresis
+        for (arc in allSpanArcs) {
+            val bounds = spanWorldBounds[arc.taskId] ?: continue
+            val sy = min(bounds.first, bounds.second)
+            val ey = max(bounds.first, bounds.second)
+            val spanDp = (ey - sy).coerceAtLeast(0f)
+            items.add(SpanItem(arc, sy, ey, spanDp))
+
+            val isFocused = focusedTaskId != null && arc.taskId == focusedTaskId
+            val prevState = previousSpanStates[arc.taskId]
+                ?: if (arc.taskId in previousElevatedTaskIds) ZoomAdaptiveSpanState.ACTIVE_BRIDGE else null
+            val state = when {
+                isFocused && spanDp > 2f -> ZoomAdaptiveSpanState.ACTIVE_BRIDGE
+                sy < visStart - filterConfig.viewportEnclosurePadPx &&
+                    ey > visEnd + filterConfig.viewportEnclosurePadPx &&
+                    spanDp > enclosureMinSpan -> ZoomAdaptiveSpanState.HIDDEN_WIDE
+                else -> StarBridgeGeometry.classifySpanWithHysteresis(
+                    spanPx = spanDp,
+                    previousState = prevState,
+                    config = filterConfig
+                )
+            }
+            updatedStates[arc.taskId] = state
+        }
+
+        // Pass 2: Contextual Lonely-Arch Protection (keep uncrowded short arches [42dp, minEnterDp) eligible!)
+        val activePool = items.filterTo(ArrayList()) {
+            updatedStates[it.arc.taskId] == ZoomAdaptiveSpanState.ACTIVE_BRIDGE
+        }
+        val lonelyCandidates = items.filter { item ->
+            if (updatedStates[item.arc.taskId] != ZoomAdaptiveSpanState.FOLDED_SHORT) return@filter false
+            val wasActive = item.arc.taskId in previousElevatedTaskIds ||
+                previousSpanStates[item.arc.taskId] == ZoomAdaptiveSpanState.ACTIVE_BRIDGE
+            val floor = if (wasActive) lonelyMinDp * (1f - hysteresis) else lonelyMinDp
+            item.spanDp >= floor
+        }.sortedWith(compareByDescending<SpanItem> { it.spanDp }.thenBy { it.sy }.thenBy { it.arc.taskId })
+
+        for (cand in lonelyCandidates) {
+            val blockedByLargerOverlap = activePool.any { other ->
+                other.ey > cand.sy + 0.75f && cand.ey > other.sy + 0.75f &&
+                    other.spanDp >= cand.spanDp - 0.75f
+            }
+            val blockedByCrossing = activePool.any { other ->
+                StarBridgeGeometry.strictlyInterleaves(other.sy, other.ey, cand.sy, cand.ey)
+            }
+            if (!blockedByLargerOverlap && !blockedByCrossing) {
+                updatedStates[cand.arc.taskId] = ZoomAdaptiveSpanState.ACTIVE_BRIDGE
+                activePool.add(cand)
+            }
+        }
 
         data class Candidate(
             val arc: WaveSpanArcLayout,
@@ -447,13 +547,11 @@ object Sculpted3DEngine {
         )
 
         val candidates = ArrayList<Candidate>()
-        for (arc in allSpanArcs) {
-            val bounds = spanWorldBounds[arc.taskId] ?: continue
-            val sy = min(bounds.first, bounds.second)
-            val ey = max(bounds.first, bounds.second)
-            val spanDp = ey - sy
-            val wasElevated = arc.taskId in previousElevatedTaskIds
+        for (item in items) {
+            val arc = item.arc
+            if (updatedStates[arc.taskId] != ZoomAdaptiveSpanState.ACTIVE_BRIDGE) continue
             val isFocused = focusedTaskId != null && arc.taskId == focusedTaskId
+            val wasElevated = arc.taskId in previousElevatedTaskIds
 
             // If user disabled ambient 3D arches, ONLY the explicitly focused task may elevate
             if (!showFloatingArches && !isFocused) continue
@@ -461,16 +559,11 @@ object Sculpted3DEngine {
             // During rapid fling, suppress new ambient arches (keep focused + already-elevated if still centered)
             if (isFastFling && !isFocused && !wasElevated) continue
 
-            // Span window check with ±10% hysteresis (focused span has slightly looser max ceiling)
-            val minOk = if (wasElevated) spanDp >= minExitDp else spanDp >= minEnterDp
-            val maxBound = if (isFocused) maxExitDp * 1.35f else if (wasElevated) maxExitDp else maxEnterDp
-            if (!minOk || spanDp > maxBound) continue
-
             // Must intersect human focal reading zone
-            val intersectsFocal = ey >= focalLo && sy <= focalHi
+            val intersectsFocal = item.ey >= focalLo && item.sy <= focalHi
             if (!intersectsFocal && !isFocused) continue
 
-            val midY = (sy + ey) * 0.5f
+            val midY = (item.sy + item.ey) * 0.5f
             val dist = abs(midY - scrollWorldY)
             val task = arc.taskWithDetails.task
             val deadline = task.deadlineMillis
@@ -484,9 +577,8 @@ object Sculpted3DEngine {
                 !arc.isCompleted && !arc.isDimmed -> 3
                 else -> 4
             }
-            // Hysteresis bonus keeps currently-elevated span sticky unless a higher-tier span takes priority
             val stickyDist = if (wasElevated) dist * 0.78f else dist
-            candidates.add(Candidate(arc, sy, ey, tier, stickyDist))
+            candidates.add(Candidate(arc, item.sy, item.ey, tier, stickyDist))
         }
 
         candidates.sortWith(
@@ -529,11 +621,19 @@ object Sculpted3DEngine {
 
         val chosenIds = chosen.map { it.arc.taskId }.toSet()
         val elevatedArcs = chosen.map { it.arc }
-        val recessedArcs = allSpanArcs.filter { it.taskId !in chosenIds }
+        val hiddenWideArcs = allSpanArcs.filter { updatedStates[it.taskId] == ZoomAdaptiveSpanState.HIDDEN_WIDE }
+        val foldedShortArcs = allSpanArcs.filter { updatedStates[it.taskId] == ZoomAdaptiveSpanState.FOLDED_SHORT }
+        // Recessed rails include ONLY folded-short & non-elevated in-window spans — NEVER HIDDEN_WIDE!
+        val recessedArcs = allSpanArcs.filter { arc ->
+            arc.taskId !in chosenIds && updatedStates[arc.taskId] != ZoomAdaptiveSpanState.HIDDEN_WIDE
+        }
         return Adaptive3DArchSelection(
             elevatedArcs = elevatedArcs,
             recessedArcs = recessedArcs,
-            elevatedTaskIds = chosenIds
+            elevatedTaskIds = chosenIds,
+            hiddenWideArcs = hiddenWideArcs,
+            foldedShortArcs = foldedShortArcs,
+            spanStates = updatedStates
         )
     }
 
@@ -552,7 +652,9 @@ object Sculpted3DEngine {
         scrollVelocityDpPerSec: Float,
         showFloatingArches: Boolean,
         previousElevatedArchTaskIds: Set<Long>,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        previousSpanStates: Map<Long, ZoomAdaptiveSpanState> = emptyMap(),
+        exitingArchTaskIds: Set<Long> = emptySet()
     ): Scene3DSnapshot {
         val world = computeWorldGeometry(layout, camera.zoomScale, zoneId)
         val cols = layout.timeColumns
@@ -567,18 +669,20 @@ object Sculpted3DEngine {
             evalRibbonWorldX(wy, colYs, world.halfWaveWorldDp, fromStyle, toStyle, morphProgress)
         }
 
-        // Determine focal levitation column (velocity-gated to prevent fling strobe!)
-        val isFastFling = abs(scrollVelocityDpPerSec) >= FLING_DAMPEN_VELOCITY_DP_S
-        val focalColumnIndex = when {
-            isFastFling -> null
-            pinnedFocalColumnIndex != null && pinnedFocalColumnIndex in colYs.indices &&
-                abs(colYs[pinnedFocalColumnIndex] - camera.scrollWorldY) <= 130f -> pinnedFocalColumnIndex
-            else -> TimelineNavigationEngine.findNearestFocalColumnIndex(
-                focalPosPx = camera.scrollWorldY,
-                columnPositionsPx = colYs,
-                maxRadiusPx = FOCAL_BAND_RADIUS_DP
-            )
-        }
+        // Continuous proximity-driven focal bloom wave (NEVER vanishes during normal scrolling!)
+        val proximityWave = TimelineNavigationEngine.computeProximityBloomWave(
+            focalPosPx = camera.scrollWorldY,
+            columnPositionsPx = colYs,
+            outerRadiusPx = FOCAL_BAND_RADIUS_DP,
+            innerPlateauPx = FOCAL_BAND_RADIUS_DP * 0.24f,
+            pinnedColumnIndex = pinnedFocalColumnIndex?.takeIf {
+                it in colYs.indices && abs(colYs[it] - camera.scrollWorldY) <= 150f
+            },
+            maxActiveCards = 2
+        )
+        val bloomByColIdx = HashMap<Int, Float>(proximityWave.size)
+        proximityWave.forEach { bloomByColIdx[it.columnIndex] = it.bloom }
+        val focalColumnIndex = proximityWave.firstOrNull()?.columnIndex
         val focalColumnTaskIds = focalColumnIndex?.let { idx ->
             cols.getOrNull(idx)?.nodes?.map { it.taskWithDetails.task.id }?.toSet()
         } ?: emptySet()
@@ -596,7 +700,7 @@ object Sculpted3DEngine {
             zoneId = zoneId
         )
 
-        // 2. Sculpted Thick 3D Luminous Time-Ribbon (viewport-clipped!)
+        // 2. Sculpted Liquid-Glass 3D Luminous Time-Ribbon (viewport-clipped!)
         val ribbonSamples = buildRibbonSamples(
             colYs = colYs,
             halfWaveWorldDp = world.halfWaveWorldDp,
@@ -608,7 +712,7 @@ object Sculpted3DEngine {
             camera = camera
         )
 
-        // 3. Adaptive 3D Arches & Recessed Terrace Glass Rails
+        // 3. 3D-Specialized Zoom-Adaptive Arches & Whisper-Thin Recessed Terrace Threads
         val nodesByTaskAndType = layout.nodes.associateBy { it.taskWithDetails.task.id to it.nodeType }
         val colIndexToPos = cols.indices.associate { idx -> cols[idx].columnIndex to idx }
         val worldScale = 0.92f * camera.zoomScale.coerceIn(0.32f, 2.50f)
@@ -634,7 +738,9 @@ object Sculpted3DEngine {
             focalColumnTaskIds = focalColumnTaskIds,
             showFloatingArches = showFloatingArches,
             previousElevatedTaskIds = previousElevatedArchTaskIds,
-            nowMillis = nowMillis
+            nowMillis = nowMillis,
+            zoomScale = camera.zoomScale,
+            previousSpanStates = previousSpanStates
         )
 
         val elevatedArches = buildElevated3DArches(
@@ -650,8 +756,34 @@ object Sculpted3DEngine {
             camera = camera
         )
 
+        // Live-project any currently dissolving arches so exit animations stay 100% glued to moving 3D camera!
+        val exitingArcs = if (exitingArchTaskIds.isEmpty()) {
+            emptyList()
+        } else {
+            val activeIds = archSelection.elevatedTaskIds
+            layout.spanArcs.filter { it.taskId in exitingArchTaskIds && it.taskId !in activeIds }
+        }
+        val exitingArches = if (exitingArcs.isEmpty()) {
+            emptyList()
+        } else {
+            buildElevated3DArches(
+                arcs = exitingArcs,
+                spanWorldBounds = spanWorldBounds,
+                colYs = colYs,
+                halfWaveWorldDp = world.halfWaveWorldDp,
+                nowWorldY = world.nowWorldY,
+                fromStyle = fromStyle,
+                toStyle = toStyle,
+                morphProgress = morphProgress,
+                focusedTaskId = focusedTaskId,
+                camera = camera
+            )
+        }
+
+        val foldedShortIds = archSelection.foldedShortArcs.mapTo(HashSet()) { it.taskId }
         val recessedRails = buildRecessedRails(
             arcs = archSelection.recessedArcs,
+            foldedShortIds = foldedShortIds,
             spanWorldBounds = spanWorldBounds,
             colYs = colYs,
             halfWaveWorldDp = world.halfWaveWorldDp,
@@ -692,6 +824,7 @@ object Sculpted3DEngine {
             visMaxY = visWorldMaxY,
             focusedTaskId = focusedTaskId,
             focalColumnIndex = focalColumnIndex,
+            bloomByColIdx = bloomByColIdx,
             nowBlade = nowBlade,
             camera = camera,
             zoneId = zoneId
@@ -733,7 +866,10 @@ object Sculpted3DEngine {
             elevatedArchTaskIds = archSelection.elevatedTaskIds,
             miniMapDots = miniMapDots,
             nowNormalizedPos = nowNorm,
-            dateAnchors = dateAnchors
+            dateAnchors = dateAnchors,
+            exitingArches = exitingArches,
+            spanStates = archSelection.spanStates,
+            hiddenWideTaskIds = archSelection.hiddenWideArcs.mapTo(HashSet()) { it.taskId }
         )
     }
 
@@ -777,7 +913,7 @@ object Sculpted3DEngine {
         for (i in sortedDays.indices) {
             val ds = sortedDays[i]
             val startY = if (i == 0) {
-                ds.minY - 84f
+                ds.minY - 104f
             } else {
                 val prevEnd = sortedDays[i - 1].maxY
                 (prevEnd + ds.minY) * 0.5f + stepGapDp * 0.5f
@@ -792,11 +928,11 @@ object Sculpted3DEngine {
             val endY = max(rawEndY, startY + 24f)
             if (endY < visMinY - 120f || startY > visMaxY + 120f) continue
 
-            // Subtle architectural pedestal relief: Today rises +1.8dp proud above adjacent glass slabs
-            val topZ = if (ds.date == today) 1.8f else 0f
+            // Subtle architectural pedestal relief: Today rises +2.2dp proud above adjacent floating glass slabs
+            val topZ = if (ds.date == today) 2.2f else 0f
             val botZ = topZ - TERRACE_THICKNESS_DP
-            val shadowShiftX = 11f
-            val shadowShiftY = 9f
+            val shadowShiftX = 8.5f
+            val shadowShiftY = 7.5f
 
             val topBL = project(-hw, startY, topZ, camera)
             val topBR = project(hw, startY, topZ, camera)
@@ -813,22 +949,22 @@ object Sculpted3DEngine {
             val shadowBR = project(hw + shadowShiftX, startY + shadowShiftY, botZ - 3f, camera)
             val shadowBL = project(-hw + shadowShiftX, startY + shadowShiftY, botZ - 3f, camera)
 
-            // Etched date label along the outer-left glass terrace margin (well clear of ribbon max left reach!)
+            // Etched date plate tucked cleanly inside the open upper-right frosted glass terrace corner
+            // (zero collision with ribbon turns, start beacons, or right Mini-Map Scrubber!)
             val slabSpan = endY - startY
             val padY = min(18f, slabSpan * 0.35f)
             val minLabelY = startY + padY
             val maxLabelY = max(minLabelY, endY - padY)
-            val naturalLabelY = (startY + 34f).coerceIn(minLabelY, maxLabelY)
-            val labelWorldY = if (startY < visMinY + 60f && endY > visMinY + 120f) {
-                max(naturalLabelY, visMinY + 86f).coerceIn(minLabelY, maxLabelY)
+            val naturalLabelY = (startY + 28f).coerceIn(minLabelY, maxLabelY)
+            val labelWorldY = if (startY < visMinY + 54f && endY > visMinY + 120f) {
+                max(naturalLabelY, visMinY + 80f).coerceIn(minLabelY, maxLabelY)
             } else {
                 naturalLabelY
             }
-            // Keep etched date plate cleanly inside the visible outer-left terrace margin (never clipped off left edge!)
-            val labelWorldX = -hw + 44f
+            val labelWorldX = hw - 64f
             val rawLabelPos = project(labelWorldX, labelWorldY, topZ + 0.5f, camera)
             val minSafeLabelX = 56f * camera.density
-            val maxSafeLabelX = (camera.viewportWidthPx - 76f * camera.density).coerceAtLeast(minSafeLabelX)
+            val maxSafeLabelX = (camera.viewportWidthPx - 86f * camera.density).coerceAtLeast(minSafeLabelX)
             val labelPos = rawLabelPos.copy(x = rawLabelPos.x.coerceIn(minSafeLabelX, maxSafeLabelX))
             val edgeP0 = project(labelWorldX - 24f, labelWorldY, topZ, camera)
             val edgeP1 = project(labelWorldX + 24f, labelWorldY, topZ, camera)
@@ -954,9 +1090,9 @@ object Sculpted3DEngine {
         }
 
         val results = ArrayList<Arch3D>(sorted.size)
-        val samples = 32
-        val archHalfBandPxBase = 6.2f * camera.density
-        val archSideDepthDp = 9.5f
+        val samples = 36
+        val archHalfBandPxBase = 4.6f * camera.density
+        val archSideDepthDp = 5.5f
 
         for (arc in sorted) {
             val bounds = spanWorldBounds[arc.taskId] ?: continue
@@ -967,11 +1103,11 @@ object Sculpted3DEngine {
             val sx = evalRibbonWorldX(sy, colYs, halfWaveWorldDp, fromStyle, toStyle, morphProgress)
             val ex = evalRibbonWorldX(ey, colYs, halfWaveWorldDp, fromStyle, toStyle, morphProgress)
             val tier = tiers[arc.taskId] ?: 0
-            val peakH = (74f + span * 0.19f + tier * 24f).coerceIn(68f, 138f)
+            // Proportionally balanced architectural dome height (sleek rainbow bridge, NEVER a tall pinched hairpin!)
+            val peakH = (44f + span * 0.21f + tier * 20f).coerceIn(52f, 112f)
 
-            // Guarantee lush 3/4 oblique arch opening from EVERY yaw angle (NEVER collapses into a straight stick!):
-            // Test both left & right lateral bows and choose the side that maximizes projected 2D perpendicular opening!
-            val bowMag = (46f + tier * 14f).coerceAtMost(72f)
+            // Guarantee graceful 3/4 oblique arch opening from EVERY yaw angle without ballooning sideways!
+            val bowMag = (26f + span * 0.07f + tier * 12f).coerceIn(28f, 50f)
             val pStart = project(sx, sy, RIBBON_TOP_Z_DP, camera)
             val pEnd = project(ex, ey, RIBBON_TOP_Z_DP, camera)
             val chordScreenDx = pEnd.x - pStart.x
@@ -984,12 +1120,13 @@ object Sculpted3DEngine {
             fun perpOpening(pt: ProjectedPoint3D): Float =
                 abs((pt.x - pStart.x) * chordScreenDy - (pt.y - pStart.y) * chordScreenDx) / chordScreenLen
 
-            // Also keep the arch apex cleanly inside terrace/viewport width
+            // Keep the arch apex cleanly inside terrace/viewport width
             val leftOpen = perpOpening(peakLeft) + if (peakLeft.x in (camera.viewportWidthPx * 0.16f)..(camera.viewportWidthPx * 0.80f)) 18f * camera.density else 0f
             val rightOpen = perpOpening(peakRight) + if (peakRight.x in (camera.viewportWidthPx * 0.16f)..(camera.viewportWidthPx * 0.80f)) 18f * camera.density else 0f
             val lateralBowDp = if (leftOpen >= rightOpen) -bowMag else bowMag
 
             val centerPts = ArrayList<ProjectedPoint3D>(samples + 1)
+            val groundBasePts = ArrayList<ProjectedPoint3D>(samples + 1)
             val sidePts = ArrayList<ProjectedPoint3D>(samples + 1)
             val shadowPts = ArrayList<ProjectedPoint3D>(samples + 1)
             val sideExtrudeSign = if (lateralBowDp < 0f) 1f else -1f
@@ -998,23 +1135,25 @@ object Sculpted3DEngine {
                 val t = i.toFloat() / samples
                 val wy = sy + span * t
                 val chordX = sx + (ex - sx) * t
+                val ribbonX = evalRibbonWorldX(wy, colYs, halfWaveWorldDp, fromStyle, toStyle, morphProgress)
                 val env = sin(PI * t).toFloat()
-                // Slightly fuller architectural rainbow shoulder (`0.55*sin + 0.45*sin(PI/2*sin)`)
-                val archEnv = (0.55f * env + 0.45f * sin(PI * 0.5 * env).toFloat()).coerceIn(0f, 1f)
+                // Smooth rounded architectural parabolic-sine rainbow dome (NO hairpin leg pinch!)
+                val archEnv = (0.82f * env + 0.18f * env * env).coerceIn(0f, 1f)
                 val wx = chordX + lateralBowDp * archEnv
                 val wz = RIBBON_TOP_Z_DP + peakH * archEnv
 
                 centerPts.add(project(wx, wy, wz, camera))
+                groundBasePts.add(project(ribbonX, wy, RIBBON_TOP_Z_DP, camera))
                 sidePts.add(
                     project(
                         wx + sideExtrudeSign * archSideDepthDp * (0.45f + 0.55f * archEnv),
-                        wy + archSideDepthDp * 0.42f,
-                        (wz - 2.4f).coerceAtLeast(RIBBON_TOP_Z_DP),
+                        wy + archSideDepthDp * 0.35f,
+                        (wz - 2.0f).coerceAtLeast(RIBBON_TOP_Z_DP),
                         camera
                     )
                 )
                 // Soft curved shadow cast onto terrace surface Z = 0 from top-left key light!
-                shadowPts.add(project(wx + wz * 0.30f, wy + wz * 0.20f, 0.25f, camera))
+                shadowPts.add(project(wx + wz * 0.28f, wy + wz * 0.18f, 0.25f, camera))
             }
 
             // Compute TRUE 2D perpendicular normal along projected arch centerline so arch band thickness
@@ -1038,7 +1177,7 @@ object Sculpted3DEngine {
                     ny = -ny
                 }
                 val t = i.toFloat() / samples
-                val footTaper = 0.52f + 0.48f * sin(PI * t).toFloat()
+                val footTaper = 0.48f + 0.52f * sin(PI * t).toFloat()
                 val halfBand = archHalfBandPxBase * c.scale * footTaper
                 outerPts.add(ProjectedPoint3D(c.x + nx * halfBand, c.y + ny * halfBand, c.scale, c.depth))
                 innerPts.add(ProjectedPoint3D(c.x - nx * halfBand, c.y - ny * halfBand, c.scale, c.depth))
@@ -1047,7 +1186,7 @@ object Sculpted3DEngine {
             val progPt = if (arc.isInProgress && !arc.isCompleted && nowWorldY in sy..ey) {
                 val tNow = ((nowWorldY - sy) / span).coerceIn(0f, 1f)
                 val envNow = sin(PI * tNow).toFloat()
-                val archEnvNow = (0.55f * envNow + 0.45f * sin(PI * 0.5 * envNow).toFloat()).coerceIn(0f, 1f)
+                val archEnvNow = (0.82f * envNow + 0.18f * envNow * envNow).coerceIn(0f, 1f)
                 val wxNow = sx + (ex - sx) * tNow + lateralBowDp * archEnvNow
                 val wzNow = RIBBON_TOP_Z_DP + peakH * archEnvNow
                 project(wxNow, nowWorldY, wzNow, camera)
@@ -1065,7 +1204,11 @@ object Sculpted3DEngine {
                     innerCurve = innerPts,
                     sideWallOuter = sidePts,
                     shadowCurve = shadowPts,
-                    progressPoint = progPt
+                    progressPoint = progPt,
+                    centerCurve = centerPts,
+                    groundBaseCurve = groundBasePts,
+                    startFoot = pStart,
+                    endFoot = pEnd
                 )
             )
         }
@@ -1074,6 +1217,7 @@ object Sculpted3DEngine {
 
     private fun buildRecessedRails(
         arcs: List<WaveSpanArcLayout>,
+        foldedShortIds: Set<Long>,
         spanWorldBounds: Map<Long, Pair<Float, Float>>,
         colYs: List<Float>,
         halfWaveWorldDp: Float,
@@ -1097,27 +1241,42 @@ object Sculpted3DEngine {
             val ey = min(b.second, visMaxY + 24f)
             if (ey - sy < 8f) continue
 
+            val isFoldedShort = arc.taskId in foldedShortIds
             // Stable deterministic side & micro-elevation slot from arc.taskId + laneIndex
             // (NEVER uses viewport-filtered list index -> zero side-flipping teleport during scroll!)
             val stableSlot = ((arc.laneIndex.coerceAtLeast(0) + (arc.taskId % 3L).toInt()) and 0x7FFFFFFF)
             val sideSign = if (stableSlot % 2 == 0) 1f else -1f
             val tierSlot = (stableSlot / 2) % 3
-            val lateralLaneOffset = (28f + tierSlot * 12f) * sideSign
-            val microElevationZ = 0.6f + tierSlot * 2.4f
+            val lateralLaneOffset = if (isFoldedShort) {
+                (17.5f + tierSlot * 5.5f) * sideSign
+            } else {
+                (26f + tierSlot * 10f) * sideSign
+            }
+            val microElevationZ = if (isFoldedShort) 0.5f else (0.7f + tierSlot * 1.6f)
 
             val samples = 28
             val pts = ArrayList<ProjectedPoint3D>(samples + 1)
+            val fullSpan = (b.second - b.first).coerceAtLeast(1f)
             for (s in 0..samples) {
                 val t = s.toFloat() / samples
                 val wy = sy + (ey - sy) * t
+                val fullT = ((wy - b.first) / fullSpan).coerceIn(0f, 1f)
+                // Smoothly taper lateral offset to 0 at start & deadline nodes so rails emerge gracefully from the ribbon (ZERO detached stubs!)
+                val env = sin(PI * fullT).toFloat().coerceIn(0f, 1f)
+                val taper = (0.62f * env + 0.38f * sin(PI * 0.5 * env).toFloat()).coerceIn(0f, 1f)
                 val ribbonX = evalRibbonWorldX(wy, colYs, halfWaveWorldDp, fromStyle, toStyle, morphProgress)
-                val rx = (ribbonX + lateralLaneOffset).coerceIn(-maxRailX, maxRailX)
-                pts.add(project(rx, wy, microElevationZ, camera))
+                val rx = (ribbonX + lateralLaneOffset * taper).coerceIn(-maxRailX, maxRailX)
+                val rz = RIBBON_TOP_Z_DP * (1f - taper) + microElevationZ * taper
+                pts.add(project(rx, wy, rz, camera))
             }
             val progPt = if (arc.isInProgress && !arc.isCompleted && nowWorldY in sy..ey) {
+                val fullTNow = ((nowWorldY - b.first) / fullSpan).coerceIn(0f, 1f)
+                val envNow = sin(PI * fullTNow).toFloat().coerceIn(0f, 1f)
+                val taperNow = (0.62f * envNow + 0.38f * sin(PI * 0.5 * envNow).toFloat()).coerceIn(0f, 1f)
                 val ribbonX = evalRibbonWorldX(nowWorldY, colYs, halfWaveWorldDp, fromStyle, toStyle, morphProgress)
-                val rx = (ribbonX + lateralLaneOffset).coerceIn(-maxRailX, maxRailX)
-                project(rx, nowWorldY, microElevationZ + 0.5f, camera)
+                val rx = (ribbonX + lateralLaneOffset * taperNow).coerceIn(-maxRailX, maxRailX)
+                val rz = RIBBON_TOP_Z_DP * (1f - taperNow) + (microElevationZ + 0.5f) * taperNow
+                project(rx, nowWorldY, rz, camera)
             } else null
 
             results.add(
@@ -1125,7 +1284,8 @@ object Sculpted3DEngine {
                     arc = arc,
                     isFocused = focusedTaskId == arc.taskId,
                     points = pts,
-                    progressPoint = progPt
+                    progressPoint = progPt,
+                    isFoldedShort = isFoldedShort
                 )
             )
         }
@@ -1175,6 +1335,7 @@ object Sculpted3DEngine {
         visMaxY: Float,
         focusedTaskId: Long?,
         focalColumnIndex: Int?,
+        bloomByColIdx: Map<Int, Float>,
         nowBlade: NowBlade3D?,
         camera: Camera3DConfig,
         zoneId: ZoneId
@@ -1193,12 +1354,14 @@ object Sculpted3DEngine {
             val lead = promotedNodes.first()
             val task = lead.taskWithDetails.task
             val isFocused = focusedTaskId != null && col.nodes.any { it.taskWithDetails.task.id == focusedTaskId }
+            val focalBloom = bloomByColIdx[idx] ?: 0f
             val isFocalBand = focalColumnIndex == idx
             val isPriority = isFocused ||
                 (!task.isCompleted && (lead.urgency == TaskUrgency.OVERDUE ||
                     lead.urgency == TaskUrgency.CRITICAL ||
                     lead.urgency == TaskUrgency.IN_PROGRESS))
-            val hoverDp = if (isPriority) PRIORITY_BEACON_HOVER_DP else NORMAL_BEACON_HOVER_DP
+            val baseHoverDp = if (isPriority) PRIORITY_BEACON_HOVER_DP else NORMAL_BEACON_HOVER_DP
+            val hoverDp = baseHoverDp + 8.5f * focalBloom + if (isFocused) 5f else 0f
 
             val groundShadow = project(wx + 3.5f, wy + 2.5f, RIBBON_TOP_Z_DP + 0.2f, camera)
             val stemBase = project(wx, wy, RIBBON_TOP_Z_DP, camera)
@@ -1243,9 +1406,10 @@ object Sculpted3DEngine {
             }
 
             // Soft depth-based alpha softening (farther up slightly softer, focal crystal clear)
-            val depthAlpha = (0.74f + (headCenter.scale - 0.85f) * 1.1f).coerceIn(0.68f, 1f)
+            val depthAlpha = (0.76f + (headCenter.scale - 0.85f) * 1.1f).coerceIn(0.70f, 1f)
             val labelAlpha = when {
-                isFocused || isFocalBand -> 1f
+                isFocused -> 1f
+                focalBloom > 0.01f -> depthAlpha + (1f - depthAlpha) * focalBloom
                 lead.isDimmed -> 0.24f
                 task.isCompleted -> 0.56f
                 else -> depthAlpha
@@ -1277,7 +1441,8 @@ object Sculpted3DEngine {
                     headCenter = headCenter,
                     labelPos = GeoPoint(lx, ly),
                     labelAlignRight = !preferRightSide,
-                    labelAlpha = labelAlpha
+                    labelAlpha = labelAlpha,
+                    focalBloom = focalBloom
                 )
             )
         }

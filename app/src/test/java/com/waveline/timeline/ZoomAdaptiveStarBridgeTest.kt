@@ -61,7 +61,7 @@ class ZoomAdaptiveStarBridgeTest {
         // Fresh classification
         assertEquals(ZoomAdaptiveSpanState.FOLDED_SHORT, StarBridgeGeometry.classifySpanWithHysteresis(95f, null, cfg))
         assertEquals(ZoomAdaptiveSpanState.ACTIVE_BRIDGE, StarBridgeGeometry.classifySpanWithHysteresis(100f, null, cfg))
-        assertEquals(ZoomAdaptiveSpanState.PORTAL_WIDE, StarBridgeGeometry.classifySpanWithHysteresis(505f, null, cfg))
+        assertEquals(ZoomAdaptiveSpanState.HIDDEN_WIDE, StarBridgeGeometry.classifySpanWithHysteresis(505f, null, cfg))
 
         // Already ACTIVE: must NOT drop to FOLDED_SHORT until strictly below 90f (10% below 100f)
         assertEquals(
@@ -73,13 +73,13 @@ class ZoomAdaptiveStarBridgeTest {
             StarBridgeGeometry.classifySpanWithHysteresis(89f, ZoomAdaptiveSpanState.ACTIVE_BRIDGE, cfg)
         )
 
-        // Already ACTIVE: must NOT jump to PORTAL_WIDE until strictly above 550f (10% above 500f)
+        // Already ACTIVE: must NOT jump to HIDDEN_WIDE until strictly above 550f (10% above 500f)
         assertEquals(
             ZoomAdaptiveSpanState.ACTIVE_BRIDGE,
             StarBridgeGeometry.classifySpanWithHysteresis(540f, ZoomAdaptiveSpanState.ACTIVE_BRIDGE, cfg)
         )
         assertEquals(
-            ZoomAdaptiveSpanState.PORTAL_WIDE,
+            ZoomAdaptiveSpanState.HIDDEN_WIDE,
             StarBridgeGeometry.classifySpanWithHysteresis(555f, ZoomAdaptiveSpanState.ACTIVE_BRIDGE, cfg)
         )
 
@@ -192,21 +192,93 @@ class ZoomAdaptiveStarBridgeTest {
             res1x.resolvedBridges.any { it.isDemotedToTrack }
         )
 
-        // Zoom IN to 1.8x: Span 1 becomes 720px (> 560 * 1.10 = 616px -> PORTAL_WIDE!),
+        // Zoom IN to 1.8x: Span 1 becomes 720px (> 560 * 1.10 = 616px -> HIDDEN_WIDE!),
         // while Span 2 (468px) and Span 3 (432px) stay ACTIVE -> 2 spans are bipartite (UPPER & LOWER) -> ZERO demotions!
         val resIn = runAtZoom(1.8f, res1x.spanStates)
-        assertEquals(ZoomAdaptiveSpanState.PORTAL_WIDE, resIn.spanStates[1L])
+        assertEquals(ZoomAdaptiveSpanState.HIDDEN_WIDE, resIn.spanStates[1L])
+        assertEquals(1, resIn.hiddenWideArcs.size)
         assertEquals(ZoomAdaptiveSpanState.ACTIVE_BRIDGE, resIn.spanStates[2L])
         assertEquals(ZoomAdaptiveSpanState.ACTIVE_BRIDGE, resIn.spanStates[3L])
         assertEquals(2, resIn.resolvedBridges.size)
         assertTrue(
-            "Once widest K3 bridge exits into PORTAL_WIDE, remaining 2 crossing bridges split cleanly to opposite skies with ZERO demotion!",
+            "Once widest K3 bridge exits into HIDDEN_WIDE, remaining 2 crossing bridges split cleanly to opposite skies with ZERO demotion!",
             resIn.resolvedBridges.none { it.isDemotedToTrack }
         )
         assertTrue(
             "Remaining 2 interleaving bridges must occupy opposite skies",
             resIn.resolvedBridges[0].side != resIn.resolvedBridges[1].side
         )
+    }
+
+    @Test
+    fun v81DynamicZoomWindow_hidesWideOnStretchHidesCrowdedShortOnShrinkProtectsLonelyAndEnforcesViewportWall() {
+        val viewportPx = 1000f
+        val density = 2f
+
+        // 1. Dynamic Zoom Config moves lower floor UP on shrink and upper ceiling DOWN on stretch!
+        val cfgShrink = StarBridgeGeometry.computeDynamicZoomFilterConfig(
+            viewportAxisPx = viewportPx,
+            zoomScale = 0.45f,
+            densityScale = density,
+            isVertical = true,
+            viewportStartPx = 0f,
+            viewportEndPx = viewportPx
+        )
+        val cfgNormal = StarBridgeGeometry.computeDynamicZoomFilterConfig(
+            viewportAxisPx = viewportPx,
+            zoomScale = 1.0f,
+            densityScale = density,
+            isVertical = true,
+            viewportStartPx = 0f,
+            viewportEndPx = viewportPx
+        )
+        val cfgStretch = StarBridgeGeometry.computeDynamicZoomFilterConfig(
+            viewportAxisPx = viewportPx,
+            zoomScale = 2.0f,
+            densityScale = density,
+            isVertical = true,
+            viewportStartPx = 0f,
+            viewportEndPx = viewportPx
+        )
+        assertTrue("Shrink must raise lower floor to hide short spans", cfgShrink.minBridgeSpanPx > cfgNormal.minBridgeSpanPx)
+        assertTrue("Stretch must lower upper ceiling to hide overly wide spans", cfgStretch.maxBridgeSpanPx < cfgNormal.maxBridgeSpanPx)
+
+        // 2. Contextual Lonely-Bridge Protection vs Crowded Fold:
+        //    - Lonely short span [100, 230] (span=130px >= 50dp=100px, < minBridgeSpanPx=176px) has NO larger overlapping span -> PROTECTED ACTIVE!
+        //    - Crowded short span [420, 550] (span=130px) lies inside macro span [380, 760] (span=380px) -> FOLDED_SHORT!
+        //    - Viewport-enclosing span [-120, 1120] has both endpoints offscreen -> HIDDEN_WIDE!
+        val lonelyShort = mkArc(10L, 100f, 230f)
+        val macroSpan = mkArc(11L, 380f, 760f)
+        val crowdedShort = mkArc(12L, 420f, 550f)
+        val wallSpan = mkArc(13L, -120f, 1120f)
+        val arcs = listOf(lonelyShort, macroSpan, crowdedShort, wallSpan)
+        val bounds = mapOf(
+            10L to (100f to 230f),
+            11L to (380f to 760f),
+            12L to (420f to 550f),
+            13L to (-120f to 1120f)
+        )
+        val res = StarBridgeGeometry.resolveZoomAdaptiveVerticalSpans(
+            allSpanArcs = arcs,
+            spanPixelBounds = bounds,
+            previousStates = emptyMap(),
+            filterConfig = cfgNormal,
+            startPoints = bounds.mapValues { GeoPoint(180f, it.value.first) },
+            endPoints = bounds.mapValues { GeoPoint(180f, it.value.second) },
+            spineCenterXPx = 180f,
+            spineMaxExcursionPx = 4f,
+            minArchWidthPx = 22f,
+            maxArchWidthPx = 120f,
+            minTierGapPx = 14f,
+            baseShoulderPx = 38f,
+            minShoulderPx = 14f,
+            nowMillis = baseNow
+        )
+        assertEquals("Uncrowded lonely short bridge >= 50dp must remain ACTIVE", ZoomAdaptiveSpanState.ACTIVE_BRIDGE, res.spanStates[10L])
+        assertEquals("Macro bridge inside golden window must be ACTIVE", ZoomAdaptiveSpanState.ACTIVE_BRIDGE, res.spanStates[11L])
+        assertEquals("Crowded short bridge tucked under active macro bridge must FOLD", ZoomAdaptiveSpanState.FOLDED_SHORT, res.spanStates[12L])
+        assertEquals("Viewport-enclosing span with both endpoints off-screen must HIDE", ZoomAdaptiveSpanState.HIDDEN_WIDE, res.spanStates[13L])
+        assertEquals(listOf(13L), res.hiddenWideArcs.map { it.taskId })
     }
 
     @Test

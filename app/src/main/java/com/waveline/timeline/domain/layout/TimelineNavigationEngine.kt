@@ -38,14 +38,154 @@ data class ResolvedJumpTarget(
     val popCard: Boolean
 )
 
+data class ProximityBloomEntry(
+    val columnIndex: Int,
+    /** Smooth proximity bloom factor in [0f, 1f]: 1f at focal center, smoothly decaying to 0f at outer radius. */
+    val bloom: Float,
+    /** Signed offset ratio `(colPos - focalPos) / outerRadius` in [-1f, 1f] (negative = passed, positive = approaching). */
+    val signedOffset: Float
+)
+
+data class DockedFocalBloom(
+    val columnIndex: Int,
+    /** Continuous dock visibility bloom in [0f, 1f] with clean Voronoi handoff between adjacent nodes. */
+    val bloom: Float,
+    /** Signed direction ratio in [-1f, 1f]: negative = leaving/receding, positive = entering/approaching. */
+    val signedOffset: Float
+)
+
 /**
  * Pure Kotlin navigation, dynamic scroll-date interpolation, one-hand column stepping,
  * off-screen paired-endpoint tracking, and view-layer focus promotion utilities.
  */
 object TimelineNavigationEngine {
 
+    const val BALLISTIC_FLING_SPEED_DP_S = 2400f
+    const val BALLISTIC_FLING_DIM_ALPHA = 0.38f
+
     private val clockFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA)
+
+    private fun smoothstep01(u: Float): Float {
+        val c = u.coerceIn(0f, 1f)
+        return c * c * (3f - 2f * c)
+    }
+
+    /**
+     * Gentle opacity attenuation ONLY during extreme ballistic fling (`> 2400 dp/s`).
+     * Normal dragging & scrolling (`<= 2400 dp/s`) ALWAYS return `1.0f` so cards NEVER vanish on scroll!
+     */
+    fun computeBallisticFlingCardAlpha(velocityDpPerSec: Float): Float {
+        val v = abs(velocityDpPerSec)
+        if (v <= BALLISTIC_FLING_SPEED_DP_S) return 1f
+        val ramp = smoothstep01((v - BALLISTIC_FLING_SPEED_DP_S) / 1000f)
+        return 1f - (1f - BALLISTIC_FLING_DIM_ALPHA) * ramp
+    }
+
+    /**
+     * Continuous proximity-driven bloom wave for up to [maxActiveCards] adjacent columns around [focalPosPx].
+     * - Smoothly blooms UP (`0f -> 1f`) as a node enters the focal reading band and sinks DOWN (`1f -> 0f`)
+     *   as the user scrolls past it ("滑到谁谁冒出来，滑过谁谁冒下去").
+     * - Returned list is ordered by descending [ProximityBloomEntry.bloom] (index 0 = dominant focal column).
+     */
+    fun computeProximityBloomWave(
+        focalPosPx: Float,
+        columnPositionsPx: List<Float>,
+        outerRadiusPx: Float,
+        innerPlateauPx: Float = outerRadiusPx * 0.22f,
+        pinnedColumnIndex: Int? = null,
+        maxActiveCards: Int = 2
+    ): List<ProximityBloomEntry> {
+        if (columnPositionsPx.isEmpty() || outerRadiusPx <= 1f || maxActiveCards <= 0) return emptyList()
+        val safeInner = innerPlateauPx.coerceIn(0f, outerRadiusPx * 0.65f)
+        val falloffSpan = (outerRadiusPx - safeInner).coerceAtLeast(1f)
+        val pinnedRadius = outerRadiusPx * 1.45f
+
+        val entries = ArrayList<ProximityBloomEntry>(4)
+        for (i in columnPositionsPx.indices) {
+            val delta = columnPositionsPx[i] - focalPosPx
+            val dist = abs(delta)
+            val isPinned = pinnedColumnIndex != null && i == pinnedColumnIndex
+            if (dist >= outerRadiusPx && (!isPinned || dist >= pinnedRadius)) continue
+
+            var bloom = if (dist <= safeInner) {
+                1f
+            } else if (dist < outerRadiusPx) {
+                smoothstep01(1f - (dist - safeInner) / falloffSpan)
+            } else {
+                0f
+            }
+
+            if (isPinned && dist < pinnedRadius) {
+                val pinBloom = smoothstep01(1f - dist / pinnedRadius)
+                if (pinBloom > bloom) bloom = pinBloom
+            }
+
+            if (bloom > 0.01f) {
+                val signedOffset = (delta / outerRadiusPx).coerceIn(-1f, 1f)
+                entries.add(ProximityBloomEntry(columnIndex = i, bloom = bloom, signedOffset = signedOffset))
+            }
+        }
+        if (entries.size <= 1) return entries
+        entries.sortWith(
+            compareByDescending<ProximityBloomEntry> { it.bloom }
+                .thenBy { abs(it.signedOffset) }
+                .thenBy { it.columnIndex }
+        )
+        return if (entries.size <= maxActiveCards) entries else entries.subList(0, maxActiveCards)
+    }
+
+    /**
+     * Continuous single-dock scroll-wave bloom for the 3D lower thumb pebble card:
+     * - Never vanishes on normal scroll; smoothly rises (`0 -> 1`) as you reach a node and sinks (`1 -> 0`)
+     *   across the Voronoi midpoint as you glide to the next node so adjacent cards cross-bloom cleanly
+     *   without ever overlapping double text in the shared 3D dock!
+     */
+    fun computeDockedFocalBloom(
+        focalPosPx: Float,
+        columnPositionsPx: List<Float>,
+        outerRadiusPx: Float,
+        innerPlateauPx: Float = outerRadiusPx * 0.22f,
+        pinnedColumnIndex: Int? = null
+    ): DockedFocalBloom? {
+        if (columnPositionsPx.isEmpty() || outerRadiusPx <= 1f) return null
+        val wave = computeProximityBloomWave(
+            focalPosPx = focalPosPx,
+            columnPositionsPx = columnPositionsPx,
+            outerRadiusPx = outerRadiusPx,
+            innerPlateauPx = innerPlateauPx,
+            pinnedColumnIndex = pinnedColumnIndex,
+            maxActiveCards = 2
+        )
+        val primary = wave.firstOrNull() ?: return null
+        val idx = primary.columnIndex
+        var bloom = primary.bloom
+
+        // Smooth Voronoi seam attenuation against immediate neighbor so scrolling between close nodes
+        // cleanly sinks the leaving card down to 0 at midpoint and rises the next card up from 0!
+        if (pinnedColumnIndex == null || idx != pinnedColumnIndex) {
+            val curPos = columnPositionsPx[idx]
+            val neighborIdx = if (focalPosPx > curPos) idx + 1 else idx - 1
+            if (neighborIdx in columnPositionsPx.indices) {
+                val neighborPos = columnPositionsPx[neighborIdx]
+                val gap = abs(neighborPos - curPos)
+                if (gap > 1f && gap < outerRadiusPx * 2f) {
+                    val mid = (curPos + neighborPos) * 0.5f
+                    val distToMid = abs(focalPosPx - mid)
+                    val handoffBand = (gap * 0.30f).coerceAtMost(outerRadiusPx * 0.36f).coerceAtLeast(1f)
+                    if (distToMid < handoffBand) {
+                        bloom *= smoothstep01(distToMid / handoffBand)
+                    }
+                }
+            }
+        }
+
+        return if (bloom > 0.01f) {
+            DockedFocalBloom(columnIndex = idx, bloom = bloom, signedOffset = primary.signedOffset)
+        } else {
+            null
+        }
+    }
 
     /**
      * Merges all chronological column anchors with `(nowPosPx, nowMillis)` sorted monotonically

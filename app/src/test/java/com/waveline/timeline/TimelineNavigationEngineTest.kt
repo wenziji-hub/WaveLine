@@ -176,4 +176,45 @@ class TimelineNavigationEngineTest {
         assertTrue(sampled.axisCoords[range.first] <= 250f)
         assertTrue(sampled.axisCoords[range.last] >= 450f)
     }
+
+    @Test
+    fun continuousScrollWaveBloomAndBallisticAlpha_neverDropCardsDuringNormalScroll() {
+        val cols = listOf(100f, 260f, 520f)
+
+        // 1. Normal drag & scroll speed (<= 2400 dp/s) ALWAYS keeps 1.0f card alpha; ballistic (> 2400 dp/s) gently dims to 0.38f!
+        assertEquals(1f, TimelineNavigationEngine.computeBallisticFlingCardAlpha(0f), 0.001f)
+        assertEquals(1f, TimelineNavigationEngine.computeBallisticFlingCardAlpha(950f), 0.001f)
+        assertEquals(1f, TimelineNavigationEngine.computeBallisticFlingCardAlpha(2400f), 0.001f)
+        val midBallistic = TimelineNavigationEngine.computeBallisticFlingCardAlpha(2900f)
+        assertTrue("Mid ballistic fling should smoothly attenuate between 0.38 and 1.0", midBallistic in 0.40f..0.95f)
+        assertEquals(
+            TimelineNavigationEngine.BALLISTIC_FLING_DIM_ALPHA,
+            TimelineNavigationEngine.computeBallisticFlingCardAlpha(5000f),
+            0.001f
+        )
+
+        // 2. Continuous scroll-wave bloom smoothly peaks at 1.0f on node center and cross-blooms 2 adjacent cards near midpoint!
+        val atCol0 = TimelineNavigationEngine.computeProximityBloomWave(100f, cols, outerRadiusPx = 120f)
+        assertEquals(1, atCol0.size)
+        assertEquals(0, atCol0[0].columnIndex)
+        assertEquals(1f, atCol0[0].bloom, 0.001f)
+
+        val atMid01 = TimelineNavigationEngine.computeProximityBloomWave(180f, cols, outerRadiusPx = 120f)
+        assertEquals("Midpoint between col 0 and col 1 within outerRadius should smoothly cross-bloom both!", 2, atMid01.size)
+        assertTrue(atMid01[0].bloom in 0.15f..0.85f && atMid01[1].bloom in 0.15f..0.85f)
+
+        // 3. Single-dock 3D Voronoi handoff: peaks cleanly on col0 & col1 and sinks smoothly to ~0 at exact midpoint!
+        val dockAt0 = TimelineNavigationEngine.computeDockedFocalBloom(100f, cols, outerRadiusPx = 120f)
+        assertNotNull(dockAt0)
+        assertEquals(0, dockAt0!!.columnIndex)
+        assertEquals(1f, dockAt0.bloom, 0.001f)
+
+        val dockAtExactMid = TimelineNavigationEngine.computeDockedFocalBloom(180f, cols, outerRadiusPx = 120f)
+        assertNull("Shared 3D dock should cleanly hand off (bloom -> 0) right across the Voronoi midpoint!", dockAtExactMid)
+
+        val dockPastMid = TimelineNavigationEngine.computeDockedFocalBloom(210f, cols, outerRadiusPx = 120f)
+        assertNotNull(dockPastMid)
+        assertEquals(1, dockPastMid!!.columnIndex)
+        assertTrue(dockPastMid.bloom > 0.35f)
+    }
 }
