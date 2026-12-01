@@ -818,7 +818,7 @@ fun WaveTimelineView(
             requiredDeckWidthPx
         )
         val totalWidthDp = with(density) { totalWidthPx.toDp() }
-        val regularLaneStepPx = 6.8f * densityPx
+        val regularLaneStepPx = 7.6f * densityPx
 
         // Coarse viewport bucket (~35% screen width) so Viewport-Enclosure Wall Rule dynamically
         // hides screen-wall wide bridges & liberates crossing/middle bridges without per-pixel stage rebuilds!
@@ -1014,18 +1014,24 @@ fun WaveTimelineView(
                 )
                 val arc = bridge.arc
                 val catColor = Color(arc.categoryColorHex)
-                val blendStartCat = lerp(waveColors.startNodeColor, catColor, 0.50f)
-                val blendCatEnd = lerp(catColor, waveColors.deadlineNodeColor, 0.48f)
+                val silkCat = lerp(catColor, Color(0xFFE6F0FA), 0.14f)
+                val startKiss = lerp(silkCat, waveColors.startNodeColor, 0.42f)
+                val endKiss = lerp(silkCat, waveColors.deadlineNodeColor, 0.42f)
                 val coreBrush = Brush.horizontalGradient(
-                    colors = listOf(waveColors.startNodeColor, blendStartCat, catColor, blendCatEnd, waveColors.deadlineNodeColor),
+                    colorStops = arrayOf(
+                        0.00f to startKiss,
+                        0.14f to silkCat,
+                        0.86f to silkCat,
+                        1.00f to endKiss
+                    ),
                     startX = bridge.sx,
                     endX = bridge.ex
                 )
                 val glowBrush = Brush.horizontalGradient(
                     colors = listOf(
-                        waveColors.startNodeColor.copy(alpha = 0.24f),
-                        catColor.copy(alpha = 0.28f),
-                        waveColors.deadlineNodeColor.copy(alpha = 0.24f)
+                        startKiss.copy(alpha = 0.13f),
+                        silkCat.copy(alpha = 0.16f),
+                        endKiss.copy(alpha = 0.13f)
                     ),
                     startX = bridge.sx,
                     endX = bridge.ex
@@ -1674,19 +1680,19 @@ fun WaveTimelineView(
                                     if (bd.progressEndX > bridge.sx + 1f &&
                                         fillMorphedHorizontalPath(scratchPath, bd.sampledCurve, morphP, max(bridge.sx, visLeft), min(bd.progressEndX, visRight))
                                     ) {
-                                        val coreW = (if (isFoc) 5.8f else if (isCalmDemoted) 3.2f else 4.8f).dp.toPx()
-                                        val glowW = (if (isFoc) 16.5f else if (isCalmDemoted) 7.5f else 13.5f).dp.toPx()
+                                        val coreW = (if (isFoc) 5.6f else if (isCalmDemoted) 3.2f else 4.6f).dp.toPx()
+                                        val glowW = (if (isFoc) 11.5f else if (isCalmDemoted) 6.0f else 9.2f).dp.toPx()
                                         drawPath(scratchPath, bd.glowBrush, alpha = baseAlpha, style = Stroke(glowW, cap = StrokeCap.Round, join = StrokeJoin.Round))
                                         drawPath(scratchPath, bd.coreBrush, alpha = baseAlpha, style = Stroke(coreW, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                                        drawPath(scratchPath, Color.White.copy(alpha = 0.40f * baseAlpha), style = Stroke(1.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                                        drawPath(scratchPath, Color.White.copy(alpha = 0.34f * baseAlpha), style = Stroke(1.15.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
                                     }
                                 } else {
                                     if (fillMorphedHorizontalPath(scratchPath, bd.sampledCurve, morphP, visLeft, visRight)) {
-                                        val coreW = (if (isFoc) 5.8f else if (isCalmDemoted) 3.2f else 4.8f).dp.toPx()
-                                        val glowW = (if (isFoc) 16.5f else if (isCalmDemoted) 7.5f else 13.5f).dp.toPx()
+                                        val coreW = (if (isFoc) 5.6f else if (isCalmDemoted) 3.2f else 4.6f).dp.toPx()
+                                        val glowW = (if (isFoc) 11.5f else if (isCalmDemoted) 6.0f else 9.2f).dp.toPx()
                                         drawPath(scratchPath, bd.glowBrush, alpha = baseAlpha, style = Stroke(glowW, cap = StrokeCap.Round, join = StrokeJoin.Round))
                                         drawPath(scratchPath, bd.coreBrush, alpha = baseAlpha, style = Stroke(coreW, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                                        drawPath(scratchPath, Color.White.copy(alpha = 0.36f * baseAlpha), style = Stroke(1.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                                        drawPath(scratchPath, Color.White.copy(alpha = 0.30f * baseAlpha), style = Stroke(1.15.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
                                     }
                                 }
                             }

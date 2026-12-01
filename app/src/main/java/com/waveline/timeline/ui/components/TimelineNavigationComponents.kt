@@ -445,12 +445,12 @@ fun TimelineQuickStepperHud(
     val isDarkHud = waveColors.canvasBackgroundTop.red * 0.3f + waveColors.canvasBackgroundTop.green * 0.59f + waveColors.canvasBackgroundTop.blue * 0.11f < 0.45f
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = (if (isDarkHud) Color(0xCC111F38) else Color(0xE8FFFFFF)),
+        color = (if (isDarkHud) Color(0xC21A2332) else Color(0xE0FFFFFF)),
         border = BorderStroke(
-            0.9.dp,
-            if (isDarkHud) Color.White.copy(alpha = 0.18f) else waveColors.cardBorder.copy(alpha = 0.78f)
+            0.75.dp,
+            if (isDarkHud) Color.White.copy(alpha = 0.16f) else waveColors.cardBorder.copy(alpha = 0.70f)
         ),
-        shadowElevation = 8.dp,
+        shadowElevation = 6.dp,
         modifier = modifier
     ) {
         Row(

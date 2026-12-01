@@ -1,6 +1,5 @@
 package com.waveline.timeline.domain.layout
 
-import com.waveline.timeline.domain.model.BridgeSide
 import com.waveline.timeline.domain.model.TaskUrgency
 import com.waveline.timeline.domain.model.TimeColumnLayout
 import com.waveline.timeline.domain.model.TimelineNodeType
@@ -20,6 +19,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 
 data class Camera3DConfig(
@@ -28,16 +28,16 @@ data class Camera3DConfig(
     val density: Float,
     val scrollWorldY: Float,
     val zoomScale: Float = 1f,
-    val basePitchDeg: Float = 32f,
-    val baseYawDeg: Float = -6.0f,
+    val basePitchDeg: Float = 34f,
+    val baseYawDeg: Float = 5.5f,
     val dragYawDeg: Float = 0f,
     val gyroYawDeg: Float = 0f,
     val gyroPitchDeg: Float = 0f,
     val focalDistanceDp: Float = 1580f
 ) {
-    val effectivePitchDeg: Float get() = (basePitchDeg + gyroPitchDeg).coerceIn(22f, 44f)
-    val effectiveYawDeg: Float get() = (baseYawDeg + dragYawDeg + gyroYawDeg).coerceIn(-34f, 22f)
-    val screenOriginX: Float get() = viewportWidthPx * 0.48f
+    val effectivePitchDeg: Float get() = (basePitchDeg + gyroPitchDeg).coerceIn(24f, 44f)
+    val effectiveYawDeg: Float get() = (baseYawDeg + dragYawDeg + gyroYawDeg).coerceIn(-24f, 30f)
+    val screenOriginX: Float get() = viewportWidthPx * 0.50f
     val screenOriginY: Float get() = viewportHeightPx * 0.46f
 }
 
@@ -218,13 +218,15 @@ data class Scene3DSnapshot(
  */
 object Sculpted3DEngine {
 
-    const val RIBBON_HALF_WIDTH_DP = 12.5f
-    const val RIBBON_TOP_Z_DP = 7.5f
-    const val TERRACE_HALF_WIDTH_DP = 164f
-    const val TERRACE_THICKNESS_DP = 13.5f
-    const val BASE_RIBBON_AMPLITUDE_DP = 52f
-    const val NORMAL_BEACON_HOVER_DP = 25f
-    const val PRIORITY_BEACON_HOVER_DP = 38f
+    const val RIBBON_HALF_WIDTH_DP = 13.0f
+    const val RIBBON_TOP_Z_DP = 6.5f
+    const val TERRACE_HALF_WIDTH_DP = 170f
+    const val TERRACE_THICKNESS_DP = 15.0f
+    const val BASE_RIBBON_AMPLITUDE_DP = 20f
+    const val GALLERY_SPINE_OFFSET_X_DP = 16f
+    const val GALLERY_RIBBON_AMPLITUDE_DP = 4.0f
+    const val NORMAL_BEACON_HOVER_DP = 20f
+    const val PRIORITY_BEACON_HOVER_DP = 29f
     const val FOCAL_BAND_RADIUS_DP = 112f
     const val FLING_DAMPEN_VELOCITY_DP_S = 750f
     const val MAX_AMBIENT_3D_ARCHES = 2
@@ -233,10 +235,38 @@ object Sculpted3DEngine {
         DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA)
 
     /**
+     * Smooth `[0f, 1f]` architectural blend factor for Scheme C (A+B Fusion):
+     * - `0f` = Scheme A「玉桥清流」(calm curved river + left-rising frosted-opal cylindrical arches + outer-right side-channel bypass)
+     * - `1f` = Scheme B「阶梯流光」(HORIZON_ARC: calm straight spine + concentric left cylindrical bridge gallery + clean right text)
+     */
+    fun horizonMorphFactor(
+        fromStyle: WaveCurveStyle,
+        toStyle: WaveCurveStyle,
+        morphProgress: Float
+    ): Float {
+        val p = morphProgress.coerceIn(0f, 1f)
+        val fromH = if (fromStyle == WaveCurveStyle.HORIZON_ARC) 1f else 0f
+        val toH = if (toStyle == WaveCurveStyle.HORIZON_ARC) 1f else 0f
+        return fromH + (toH - fromH) * p
+    }
+
+    /**
+     * Smoothly adapts resting camera yaw between Scheme A (`+5.5°` balanced 3/4 view) and
+     * Scheme B `HORIZON_ARC` (`+2.2°` serene near-vertical gallery spine).
+     */
+    fun recommendedBaseYawDeg(
+        fromStyle: WaveCurveStyle,
+        toStyle: WaveCurveStyle,
+        morphProgress: Float
+    ): Float {
+        val hm = horizonMorphFactor(fromStyle, toStyle, morphProgress)
+        return 5.5f + (2.2f - 5.5f) * hm
+    }
+
+    /**
      * Projects 3D stage coordinates `(worldX, worldY, worldZ)` in dp units into 2D screen pixels.
-     * - `+worldX`: right across terrace
-     * - `+worldY`: forward in time (down-screen)
-     * - `+worldZ`: physical elevation upward off terrace surface
+     * Uses gentle telephoto 3/4 architectural oblique elevation shear (`obliqueZShear = -sinY * 1.05`)
+     * so purely upright `+Z` cylindrical arches stay wide open at EVERY yaw angle without drifting the river!
      */
     fun project(
         worldX: Float,
@@ -261,7 +291,9 @@ object Sculpted3DEngine {
             .coerceAtLeast(camera.focalDistanceDp * 0.42f)
         val scale = (camera.focalDistanceDp / depth).coerceIn(0.68f, 1.32f)
 
-        val camX = rx
+        // Coherent 3/4 oblique elevation shear guarantees wide-open upright +Z arches at every yaw (including ±18° peek!)
+        val obliqueZShear = (-sinY * 1.05f).coerceIn(-0.30f, 0.30f)
+        val camX = rx + rz * obliqueZShear
         val camY = ry * sinP - rz * cosP
 
         return ProjectedPoint3D(
@@ -400,8 +432,10 @@ object Sculpted3DEngine {
     }
 
     /**
-     * Evaluates lateral 3D ribbon curve `worldX` at `worldY`, adapting gracefully to all 5 curve styles
-     * and smoothly morphing between [fromStyle] and [toStyle].
+     * Evaluates lateral 3D ribbon curve `worldX` at `worldY`, adapting gracefully across all 5 curve styles:
+     * - Scheme A (`ORGANIC_HILLS` / `SINE_TIDE` / `RIBBON_STEPS` / `PULSE_BEAT`): calm `±26dp` meandering river centered at `0dp`.
+     * - Scheme B (`HORIZON_ARC`「星桥轨」): serene nearly-straight `±5.5dp` glass spine shifted gently right (`+32dp`)
+     *   to open the dedicated left cylindrical bridge gallery!
      */
     fun evalRibbonWorldX(
         worldY: Float,
@@ -417,15 +451,17 @@ object Sculpted3DEngine {
             startOffset = columnWorldYs.firstOrNull() ?: 0f,
             halfWaveLength = halfWaveWorldDp
         )
-        // Slight visual breathing reduction in HORIZON_ARC so translucent 3D arches own the silhouette
-        val fromAmp = if (fromStyle == WaveCurveStyle.HORIZON_ARC) BASE_RIBBON_AMPLITUDE_DP * 0.42f else BASE_RIBBON_AMPLITUDE_DP
-        val toAmp = if (toStyle == WaveCurveStyle.HORIZON_ARC) BASE_RIBBON_AMPLITUDE_DP * 0.42f else BASE_RIBBON_AMPLITUDE_DP
-        val xFrom = fromAmp * WaveLayoutEngine.normalizedWaveFactor(u, fromStyle)
-        if (fromStyle == toStyle || morphProgress >= 0.999f) {
-            return toAmp * WaveLayoutEngine.normalizedWaveFactor(u, toStyle)
+        fun evalSingle(style: WaveCurveStyle): Float {
+            return if (style == WaveCurveStyle.HORIZON_ARC) {
+                GALLERY_SPINE_OFFSET_X_DP + GALLERY_RIBBON_AMPLITUDE_DP * WaveLayoutEngine.normalizedWaveFactor(u, style)
+            } else {
+                BASE_RIBBON_AMPLITUDE_DP * WaveLayoutEngine.normalizedWaveFactor(u, style)
+            }
         }
+        if (fromStyle == toStyle || morphProgress >= 0.999f) return evalSingle(toStyle)
+        val xFrom = evalSingle(fromStyle)
         if (morphProgress <= 0.001f) return xFrom
-        val xTo = toAmp * WaveLayoutEngine.normalizedWaveFactor(u, toStyle)
+        val xTo = evalSingle(toStyle)
         return xFrom + (xTo - xFrom) * morphProgress.coerceIn(0f, 1f)
     }
 
@@ -602,42 +638,18 @@ object Sculpted3DEngine {
             )
         }
 
-        // 2-Page Book Embedding on exact 3D world-Y intervals -> crossing arches automatically open opposite flanks,
-        // while non-crossing spans prefer their naturally open flank (avoiding folded hairpin projections)!
-        val worldIntervalsForPlanar = visibleActiveItems.map { item ->
-            item.arc.copy(startXDp = item.sy, endXDp = item.ey)
-        }
-        val preferredPlanarSides = HashMap<Long, BridgeSide>(visibleActiveItems.size)
-        for (item in visibleActiveItems) {
-            val arc = item.arc
-            // Prefer LEFT (UPPER) when both endpoints sit on left wave peaks, RIGHT (LOWER) when rightward/trough
-            val pref = when {
-                arc.startWavePosition == com.waveline.timeline.domain.model.WavePosition.PEAK &&
-                    arc.endWavePosition == com.waveline.timeline.domain.model.WavePosition.PEAK -> BridgeSide.UPPER
-                arc.startWavePosition == com.waveline.timeline.domain.model.WavePosition.TROUGH &&
-                    arc.endWavePosition == com.waveline.timeline.domain.model.WavePosition.TROUGH -> BridgeSide.LOWER
-                arc.endWavePosition == com.waveline.timeline.domain.model.WavePosition.TROUGH -> BridgeSide.LOWER
-                else -> BridgeSide.UPPER
-            }
-            preferredPlanarSides[arc.taskId] = pref
-        }
-        val planarAssigned = StarBridgeGeometry.assignPlanarSidesAndTiers(
-            regularSpans = worldIntervalsForPlanar,
-            preferredSides = preferredPlanarSides
-        )
-        val initialFlankById = HashMap<Long, ArchSide3D>(planarAssigned.size)
-        for (pa in planarAssigned) {
-            initialFlankById[pa.taskId] = if (pa.bridgeSide == BridgeSide.UPPER) ArchSide3D.LEFT else ArchSide3D.RIGHT
-        }
-
+        // Zero-Clutter Scheme C Arch Pool:
+        // - Primary non-crossing spans elevate cleanly into the upright `+Z` aqueduct (Scheme A) or left gallery (Scheme B),
+        //   strictly obeying ZERO mid-air crossings AND strictly `<= 2` inner-contained layers!
+        // - Any span that strictly crosses a higher-priority elevated arch (or exceeds `<= 2` inner layers) cleanly
+        //   "opens a parallel side-channel road" (`bypassDetourTaskIds`) beside the river — ZERO mid-air X-crossings!
         data class Candidate(
             val arc: WaveSpanArcLayout,
             val sy: Float,
             val ey: Float,
             val spanDp: Float,
             val priorityTier: Int,
-            val centerDist: Float,
-            val preferredFlank: ArchSide3D
+            val centerDist: Float
         )
 
         val candidates = visibleActiveItems.map { item ->
@@ -664,8 +676,7 @@ object Sculpted3DEngine {
                 ey = item.ey,
                 spanDp = item.spanDp,
                 priorityTier = tier,
-                centerDist = stickyDist,
-                preferredFlank = initialFlankById[arc.taskId] ?: ArchSide3D.LEFT
+                centerDist = stickyDist
             )
         }.sortedWith(
             compareBy<Candidate>(
@@ -675,18 +686,17 @@ object Sculpted3DEngine {
             )
         )
 
-        val leftChosen = ArrayList<Candidate>()
-        val rightChosen = ArrayList<Candidate>()
+        val primaryChosen = ArrayList<Candidate>()
         val chosenSides = LinkedHashMap<Long, ArchSide3D>()
         val bypassDetourIds = HashSet<Long>()
 
-        fun canFitOnFlank(cand: Candidate, flankList: List<Candidate>): Boolean {
-            // 1. Strictly zero crossings on the same 3D flank!
-            if (flankList.any { StarBridgeGeometry.strictlyInterleaves(it.sy, it.ey, cand.sy, cand.ey) }) {
+        fun canFitInPrimarySky(cand: Candidate): Boolean {
+            // 1. Strictly ZERO crossings among airborne cylindrical arches (no mid-air X spaghetti EVER!)
+            if (primaryChosen.any { StarBridgeGeometry.strictlyInterleaves(it.sy, it.ey, cand.sy, cand.ey) }) {
                 return false
             }
-            // 2. Strictly <= 2 inner-contained layers inside any outer arch on this flank (matching 2D!)
-            val simulated = flankList + cand
+            // 2. Strictly <= 2 inner-contained layers inside any outer arch (matching 2D invariant!)
+            val simulated = primaryChosen + cand
             for (outer in simulated) {
                 val innerCount = simulated.count { inn ->
                     inn !== outer &&
@@ -699,30 +709,17 @@ object Sculpted3DEngine {
         }
 
         for (cand in candidates) {
-            val primaryList = if (cand.preferredFlank == ArchSide3D.LEFT) leftChosen else rightChosen
-            val altFlank = if (cand.preferredFlank == ArchSide3D.LEFT) ArchSide3D.RIGHT else ArchSide3D.LEFT
-            val altList = if (altFlank == ArchSide3D.LEFT) leftChosen else rightChosen
-
-            when {
-                canFitOnFlank(cand, primaryList) -> {
-                    primaryList.add(cand)
-                    chosenSides[cand.arc.taskId] = cand.preferredFlank
-                }
-                // Crossing or nesting-full on primary flank -> automatically OPEN A ROAD ON THE OPPOSITE FLANK!
-                canFitOnFlank(cand, altList) -> {
-                    altList.add(cand)
-                    chosenSides[cand.arc.taskId] = altFlank
-                }
-                else -> {
-                    // Rare K3 3-way mutual crossing or >2 inner layer overflow -> open a sleek lateral bypass detour tube!
-                    bypassDetourIds.add(cand.arc.taskId)
-                }
+            if (canFitInPrimarySky(cand)) {
+                primaryChosen.add(cand)
+                chosenSides[cand.arc.taskId] = ArchSide3D.LEFT
+            } else {
+                // Crossing or nesting-overflow -> open a serene parallel cylindrical side-channel road ("遇到交叉旁边开路")!
+                bypassDetourIds.add(cand.arc.taskId)
             }
         }
 
-        val allChosen = (leftChosen + rightChosen)
-        val chosenIds = allChosen.map { it.arc.taskId }.toSet()
-        val elevatedArcs = allChosen.map { it.arc }
+        val chosenIds = primaryChosen.map { it.arc.taskId }.toSet()
+        val elevatedArcs = primaryChosen.map { it.arc }
         val hiddenWideArcs = allSpanArcs.filter { updatedStates[it.taskId] == ZoomAdaptiveSpanState.HIDDEN_WIDE }
         val foldedShortArcs = allSpanArcs.filter { updatedStates[it.taskId] == ZoomAdaptiveSpanState.FOLDED_SHORT }
         val recessedArcs = allSpanArcs.filter { arc ->
@@ -921,7 +918,8 @@ object Sculpted3DEngine {
             )
         } else null
 
-        // 5. Floating 3D Beacons (Emerald Orbs & Faceted Coral Diamonds) + Crisp Upright Billboard Labels
+        // 5. Floating 3D Beacons (Emerald Orbs & Faceted Coral Diamonds) + Crisp Frameless Upright Typography
+        val horizonMorph = horizonMorphFactor(fromStyle, toStyle, morphProgress)
         val beacons = buildBeacons(
             cols = cols,
             colYs = colYs,
@@ -932,6 +930,7 @@ object Sculpted3DEngine {
             focalColumnIndex = focalColumnIndex,
             bloomByColIdx = bloomByColIdx,
             nowBlade = nowBlade,
+            horizonMorph = horizonMorph,
             camera = camera,
             zoneId = zoneId
         )
@@ -1013,7 +1012,7 @@ object Sculpted3DEngine {
 
         val sortedDays = grouped.values.sortedBy { it.date }
         val results = ArrayList<DayTerrace3D>(sortedDays.size)
-        val stepGapDp = 7f
+        val stepGapDp = 9.5f
         val hw = TERRACE_HALF_WIDTH_DP
 
         for (i in sortedDays.indices) {
@@ -1034,11 +1033,15 @@ object Sculpted3DEngine {
             val endY = max(rawEndY, startY + 24f)
             if (endY < visMinY - 120f || startY > visMaxY + 120f) continue
 
-            // Subtle architectural pedestal relief: Today rises +2.2dp proud above adjacent floating glass slabs
-            val topZ = if (ds.date == today) 2.2f else 0f
+            // Sculpted architectural stepped stone-slate plinth heights (Today slightly proud, future steps descend cleanly)
+            val topZ = when {
+                ds.date == today -> 2.2f
+                ds.date.isBefore(today) -> 0.5f
+                else -> -1.6f
+            }
             val botZ = topZ - TERRACE_THICKNESS_DP
-            val shadowShiftX = 8.5f
-            val shadowShiftY = 7.5f
+            val shadowShiftX = 9.5f
+            val shadowShiftY = 8.5f
 
             val topBL = project(-hw, startY, topZ, camera)
             val topBR = project(hw, startY, topZ, camera)
@@ -1050,59 +1053,30 @@ object Sculpted3DEngine {
             val botBR = project(hw, startY, botZ, camera)
             val botBL = project(-hw, startY, botZ, camera)
 
-            val shadowFL = project(-hw + shadowShiftX, endY + shadowShiftY, botZ - 3f, camera)
-            val shadowFR = project(hw + shadowShiftX, endY + shadowShiftY, botZ - 3f, camera)
-            val shadowBR = project(hw + shadowShiftX, startY + shadowShiftY, botZ - 3f, camera)
-            val shadowBL = project(-hw + shadowShiftX, startY + shadowShiftY, botZ - 3f, camera)
+            val shadowFL = project(-hw + shadowShiftX, endY + shadowShiftY, botZ - 3.5f, camera)
+            val shadowFR = project(hw + shadowShiftX, endY + shadowShiftY, botZ - 3.5f, camera)
+            val shadowBR = project(hw + shadowShiftX, startY + shadowShiftY, botZ - 3.5f, camera)
+            val shadowBL = project(-hw + shadowShiftX, startY + shadowShiftY, botZ - 3.5f, camera)
 
-            // Etched date plate tucked cleanly inside the open upper-right frosted glass terrace corner
-            // (zero collision with ribbon turns, start beacons, or right Mini-Map Scrubber!)
+            // Etched frameless stone date engraving along the calm left step bevel (matching Concept A & Concept B!)
             val slabSpan = endY - startY
-            val padY = min(18f, slabSpan * 0.35f)
+            val padY = min(22f, slabSpan * 0.32f)
             val minLabelY = startY + padY
             val maxLabelY = max(minLabelY, endY - padY)
-            val naturalLabelY = (startY + 28f).coerceIn(minLabelY, maxLabelY)
-            val labelWorldY = if (startY < visMinY + 54f && endY > visMinY + 120f) {
-                max(naturalLabelY, visMinY + 80f).coerceIn(minLabelY, maxLabelY)
+            val naturalLabelY = (startY + 32f).coerceIn(minLabelY, maxLabelY)
+            val labelWorldY = if (startY < visMinY + 58f && endY > visMinY + 125f) {
+                max(naturalLabelY, visMinY + 86f).coerceIn(minLabelY, maxLabelY)
             } else {
                 naturalLabelY
             }
-            val labelWorldX = hw - 64f
-            val rawLabelPos = project(labelWorldX, labelWorldY, topZ + 0.5f, camera)
-            val minSafeLabelX = 56f * camera.density
-            val maxSafeLabelX = (camera.viewportWidthPx - 86f * camera.density).coerceAtLeast(minSafeLabelX)
-            val labelPos = rawLabelPos.copy(x = rawLabelPos.x.coerceIn(minSafeLabelX, maxSafeLabelX))
+            val labelWorldX = -hw + 50f
+            val labelPos = project(labelWorldX, labelWorldY, topZ + 0.4f, camera)
             val edgeP0 = project(labelWorldX - 24f, labelWorldY, topZ, camera)
             val edgeP1 = project(labelWorldX + 24f, labelWorldY, topZ, camera)
             val angleDeg = (atan2((edgeP1.y - edgeP0.y).toDouble(), (edgeP1.x - edgeP0.x).toDouble()) * 180.0 / PI).toFloat()
 
-            // Delicate architectural perspective contour grid lines etched onto the frosted glass deck!
-            val gridLines = ArrayList<Pair<ProjectedPoint3D, ProjectedPoint3D>>()
-            val gridInsetX = hw - 18f
-            val gridStepY = 76f
-            var gy = max(startY + 42f, visMinY - 40f)
-            val gyLimit = min(endY - 26f, visMaxY + 40f)
-            while (gy <= gyLimit && gridLines.size < 18) {
-                gridLines.add(
-                    project(-gridInsetX, gy, topZ + 0.15f, camera) to
-                        project(gridInsetX, gy, topZ + 0.15f, camera)
-                )
-                gy += gridStepY
-            }
-            // Subtle dual longitudinal architectural glass inlay lines framing the central time-river
-            val railGuideX = hw - 30f
-            val guideStartY = max(startY + 20f, visMinY - 60f)
-            val guideEndY = min(endY - 20f, visMaxY + 60f)
-            if (guideEndY > guideStartY + 12f) {
-                gridLines.add(
-                    project(-railGuideX, guideStartY, topZ + 0.15f, camera) to
-                        project(-railGuideX, guideEndY, topZ + 0.15f, camera)
-                )
-                gridLines.add(
-                    project(railGuideX, guideStartY, topZ + 0.15f, camera) to
-                        project(railGuideX, guideEndY, topZ + 0.15f, camera)
-                )
-            }
+            // Zero wireframe graph-paper grid lines — pure matte-satin architectural stepped stone!
+            val gridLines = emptyList<Pair<ProjectedPoint3D, ProjectedPoint3D>>()
 
             results.add(
                 DayTerrace3D(
@@ -1228,9 +1202,10 @@ object Sculpted3DEngine {
         }
 
         val results = ArrayList<Arch3D>(sorted.size)
-        val samples = 36
-        val archHalfBandPxBase = 5.4f * camera.density
+        val samples = 44
+        val archHalfBandPxBase = 6.2f * camera.density
         val archSideDepthDp = 5.5f
+        val horizonMorph = horizonMorphFactor(fromStyle, toStyle, morphProgress)
 
         for (arc in sorted) {
             val bounds = spanWorldBounds[arc.taskId] ?: continue
@@ -1244,50 +1219,52 @@ object Sculpted3DEngine {
             val side = archSides[arc.taskId] ?: ArchSide3D.LEFT
             val isFocused = focusedTaskId == arc.taskId
 
-            // Pure smooth circular-dome cylindrical rainbow arch profile: balanced height vs wide lateral sweep
-            // eliminates oblique-projection sharp corners at 0° AND ±18° peek!
-            val peakH = (32f + span * 0.13f + tier * 18f).coerceIn(36f, 78f)
-            val flankClearDp = (40f + span * 0.06f + tier * 18f).coerceIn(42f, 76f)
+            // Scheme C Unified Spatial Zoning (ZERO text-over-bridge collision!):
+            // - Left 3D Arch Sky: perfectly symmetric frosted-opal cylindrical rainbow arches floating cleanly above the river!
+            // - Forward pitch-normal alignment (`wy + (wz - baseZ) * 1.15f`) cancels oblique 34° foreshortening so BOTH
+            //   start & end shoulders curve symmetrically like a true sculpted 3D semicircle while preserving rich floating shadows!
+            val peakHA = (30f + min(span * 0.04f, 12f) + tier * 15f).coerceIn(30f, 68f)
+            val peakHB = (24f + min(span * 0.03f, 9f) + tier * 13f).coerceIn(24f, 56f)
+            val peakH = peakHA + (peakHB - peakHA) * horizonMorph
+            val bowA = -(48f + tier * 28f + min(span * 0.03f, 12f)).coerceAtMost(120f)
+            val bowB = -(54f + tier * 32f + min(span * 0.03f, 12f)).coerceAtMost(132f)
+            val lateralBowDp = bowA + (bowB - bowA) * horizonMorph
+            val minArchX = -TERRACE_HALF_WIDTH_DP + 18f
+
             val pStart = project(sx, sy, RIBBON_TOP_Z_DP, camera)
             val pEnd = project(ex, ey, RIBBON_TOP_Z_DP, camera)
-            val maxFlankX = TERRACE_HALF_WIDTH_DP - 8f
-            val targetFlankX = if (side == ArchSide3D.LEFT) {
-                (min(sx, ex) - flankClearDp).coerceAtLeast(-maxFlankX)
-            } else {
-                (max(sx, ex) + flankClearDp).coerceAtMost(maxFlankX)
-            }
-            val midChordX = (sx + ex) * 0.5f
-            val lateralBowDp = targetFlankX - midChordX
 
             val centerPts = ArrayList<ProjectedPoint3D>(samples + 1)
             val groundBasePts = ArrayList<ProjectedPoint3D>(samples + 1)
             val sidePts = ArrayList<ProjectedPoint3D>(samples + 1)
             val shadowPts = ArrayList<ProjectedPoint3D>(samples + 1)
-            val sideExtrudeSign = if (side == ArchSide3D.LEFT) 1f else -1f
 
             for (i in 0..samples) {
                 val t = i.toFloat() / samples
-                val wy = sy + span * t
+                val baseWy = sy + span * t
                 val chordX = sx + (ex - sx) * t
-                val ribbonX = evalRibbonWorldX(wy, colYs, halfWaveWorldDp, fromStyle, toStyle, morphProgress)
+                val ribbonX = evalRibbonWorldX(baseWy, colYs, halfWaveWorldDp, fromStyle, toStyle, morphProgress)
                 val env = sin(PI * t).toFloat().coerceIn(0f, 1f)
-                val bowEnv = (0.76f * env + 0.24f * env * env).coerceIn(0f, 1f)
-                val heightEnv = env
-                val wx = chordX + lateralBowDp * bowEnv
-                val wz = RIBBON_TOP_Z_DP + peakH * heightEnv
+                // Pure symmetric sinusoidal semicircular arch + oblique pitch compensation -> ZERO 7-corner elbow!
+                val bowU = if (env > 0f) env.pow(0.84f) else 0f
+                val elevDelta = peakH * env
+
+                val wx = (chordX + lateralBowDp * bowU).coerceAtLeast(minArchX)
+                val wy = baseWy + elevDelta * 1.15f
+                val wz = RIBBON_TOP_Z_DP + elevDelta
 
                 centerPts.add(project(wx, wy, wz, camera))
-                groundBasePts.add(project(ribbonX, wy, RIBBON_TOP_Z_DP, camera))
+                groundBasePts.add(project(ribbonX, baseWy, RIBBON_TOP_Z_DP, camera))
                 sidePts.add(
                     project(
-                        wx + sideExtrudeSign * archSideDepthDp * (0.45f + 0.55f * heightEnv),
+                        wx + archSideDepthDp * (0.45f + 0.55f * env),
                         wy + archSideDepthDp * 0.35f,
                         (wz - 2.0f).coerceAtLeast(RIBBON_TOP_Z_DP),
                         camera
                     )
                 )
-                // Soft curved shadow & rainbow caustic cast onto terrace surface Z = 0 from top-left key light!
-                shadowPts.add(project(wx + wz * 0.26f, wy + wz * 0.16f, 0.25f, camera))
+                // Soft ambient-occlusion shadow cast onto matte stone terrace Z = 0.25 from top-left studio light
+                shadowPts.add(project(wx + wz * 0.22f, wy + wz * 0.22f, 0.25f, camera))
             }
 
             // Compute TRUE 2D perpendicular normal along projected arch centerline for uniform lush tube silhouette
@@ -1309,7 +1286,7 @@ object Sculpted3DEngine {
                     ny = -ny
                 }
                 val t = i.toFloat() / samples
-                val footTaper = 0.62f + 0.38f * sin(PI * t).toFloat()
+                val footTaper = 0.80f + 0.20f * sin(PI * t).toFloat()
                 val halfBand = archHalfBandPxBase * c.scale * footTaper
                 outerPts.add(ProjectedPoint3D(c.x + nx * halfBand, c.y + ny * halfBand, c.scale, c.depth))
                 innerPts.add(ProjectedPoint3D(c.x - nx * halfBand, c.y - ny * halfBand, c.scale, c.depth))
@@ -1318,10 +1295,13 @@ object Sculpted3DEngine {
             val progPt = if (arc.isInProgress && !arc.isCompleted && nowWorldY in sy..ey) {
                 val tNow = ((nowWorldY - sy) / span).coerceIn(0f, 1f)
                 val envNow = sin(PI * tNow).toFloat().coerceIn(0f, 1f)
-                val bowEnvNow = (0.76f * envNow + 0.24f * envNow * envNow).coerceIn(0f, 1f)
-                val wxNow = sx + (ex - sx) * tNow + lateralBowDp * bowEnvNow
-                val wzNow = RIBBON_TOP_Z_DP + peakH * envNow
-                project(wxNow, nowWorldY, wzNow, camera)
+                val bowUNow = if (envNow > 0f) envNow.pow(0.84f) else 0f
+                val elevNow = peakH * envNow
+                val chordXNow = sx + (ex - sx) * tNow
+                val wxNow = (chordXNow + lateralBowDp * bowUNow).coerceAtLeast(minArchX)
+                val wyNow = nowWorldY + elevNow * 1.15f
+                val wzNow = RIBBON_TOP_Z_DP + elevNow
+                project(wxNow, wyNow, wzNow, camera)
             } else null
 
             results.add(
@@ -1342,7 +1322,7 @@ object Sculpted3DEngine {
                     startFoot = pStart,
                     endFoot = pEnd,
                     side = side,
-                    tubeRadiusPx = (if (isFocused) 6.2f else 5.2f) * camera.density
+                    tubeRadiusPx = (if (isFocused) 7.4f else 6.4f) * camera.density
                 )
             )
         }
@@ -1367,7 +1347,13 @@ object Sculpted3DEngine {
     ): List<RecessedRail3D> {
         if (arcs.isEmpty()) return emptyList()
         val results = ArrayList<RecessedRail3D>(arcs.size)
-        val maxRailX = TERRACE_HALF_WIDTH_DP - 16f
+        val maxRailX = TERRACE_HALF_WIDTH_DP - 18f
+        var bypassCount = 0
+
+        fun smoothstep(e0: Float, e1: Float, x: Float): Float {
+            val u = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f)
+            return u * u * (3f - 2f * u)
+        }
 
         for (arc in arcs) {
             val b = spanWorldBounds[arc.taskId] ?: continue
@@ -1378,42 +1364,49 @@ object Sculpted3DEngine {
 
             val isFoldedShort = arc.taskId in foldedShortIds
             val isBypassDetour = arc.taskId in bypassDetourIds
+            val bypassSlot = if (isBypassDetour) bypassCount++ else 0
             val stableSlot = ((arc.laneIndex.coerceAtLeast(0) + (arc.taskId % 3L).toInt()) and 0x7FFFFFFF)
             val sideSign = if (stableSlot % 2 == 0) 1f else -1f
             val tierSlot = (stableSlot / 2) % 3
-            val lateralLaneOffset = when {
-                isBypassDetour -> (42f + tierSlot * 12f) * sideSign // Opens clean side-bypass lane beside ribbon!
-                isFoldedShort -> (16.5f + tierSlot * 4.5f) * sideSign
-                else -> (26f + tierSlot * 10f) * sideSign
-            }
-            val microElevationZ = when {
-                isBypassDetour -> 4.2f + tierSlot * 2.2f
-                isFoldedShort -> 0.5f
-                else -> 0.8f + tierSlot * 1.6f
-            }
 
-            val samples = 28
+            // Scheme C Outer-Right Parallel Side-Channel Bypass ("侧翼清渠 · 遇到交叉旁边开路"):
+            // Runs ruler-straight along the open right stone margin (+126dp..+148dp) outside the frameless
+            // typography column — ZERO intersection with the left cylindrical arches AND ZERO text collision!
+            val targetBypassX = (126f + (bypassSlot % 3) * 14f).coerceIn(-maxRailX, maxRailX)
+            val targetBypassZ = 5.4f
+
+            val samples = if (isBypassDetour) 38 else 24
             val pts = ArrayList<ProjectedPoint3D>(samples + 1)
             val fullSpan = (b.second - b.first).coerceAtLeast(1f)
+
+            fun evalRailPos(wy: Float): Pair<Float, Float> {
+                val fullT = ((wy - b.first) / fullSpan).coerceIn(0f, 1f)
+                val ribbonX = evalRibbonWorldX(wy, colYs, halfWaveWorldDp, fromStyle, toStyle, morphProgress)
+                return if (isBypassDetour) {
+                    val enter = smoothstep(0f, 0.12f, fullT)
+                    val exit = 1f - smoothstep(0.88f, 1f, fullT)
+                    val mask = (enter * exit).coerceIn(0f, 1f)
+                    val rx = (ribbonX + (targetBypassX - ribbonX) * mask).coerceIn(-maxRailX, maxRailX)
+                    val rz = RIBBON_TOP_Z_DP + (targetBypassZ - RIBBON_TOP_Z_DP) * mask
+                    rx to rz
+                } else {
+                    val env = sin(PI * fullT).toFloat().coerceIn(0f, 1f)
+                    val offset = (16f + tierSlot * 5f) * sideSign
+                    val rx = (ribbonX + offset * env).coerceIn(-maxRailX, maxRailX)
+                    val rz = RIBBON_TOP_Z_DP * (1f - env) + 0.6f * env
+                    rx to rz
+                }
+            }
+
             for (s in 0..samples) {
                 val t = s.toFloat() / samples
                 val wy = sy + (ey - sy) * t
-                val fullT = ((wy - b.first) / fullSpan).coerceIn(0f, 1f)
-                val env = sin(PI * fullT).toFloat().coerceIn(0f, 1f)
-                val taper = (0.62f * env + 0.38f * sin(PI * 0.5 * env).toFloat()).coerceIn(0f, 1f)
-                val ribbonX = evalRibbonWorldX(wy, colYs, halfWaveWorldDp, fromStyle, toStyle, morphProgress)
-                val rx = (ribbonX + lateralLaneOffset * taper).coerceIn(-maxRailX, maxRailX)
-                val rz = RIBBON_TOP_Z_DP * (1f - taper) + microElevationZ * taper
+                val (rx, rz) = evalRailPos(wy)
                 pts.add(project(rx, wy, rz, camera))
             }
             val progPt = if (arc.isInProgress && !arc.isCompleted && nowWorldY in sy..ey) {
-                val fullTNow = ((nowWorldY - b.first) / fullSpan).coerceIn(0f, 1f)
-                val envNow = sin(PI * fullTNow).toFloat().coerceIn(0f, 1f)
-                val taperNow = (0.62f * envNow + 0.38f * sin(PI * 0.5 * envNow).toFloat()).coerceIn(0f, 1f)
-                val ribbonX = evalRibbonWorldX(nowWorldY, colYs, halfWaveWorldDp, fromStyle, toStyle, morphProgress)
-                val rx = (ribbonX + lateralLaneOffset * taperNow).coerceIn(-maxRailX, maxRailX)
-                val rz = RIBBON_TOP_Z_DP * (1f - taperNow) + (microElevationZ + 0.5f) * taperNow
-                project(rx, nowWorldY, rz, camera)
+                val (rx, rz) = evalRailPos(nowWorldY)
+                project(rx, nowWorldY, rz + 0.5f, camera)
             } else null
 
             results.add(
@@ -1477,13 +1470,15 @@ object Sculpted3DEngine {
         focalColumnIndex: Int?,
         bloomByColIdx: Map<Int, Float>,
         nowBlade: NowBlade3D?,
+        horizonMorph: Float,
         camera: Camera3DConfig,
         zoneId: ZoneId
     ): List<Beacon3D> {
         val raw = ArrayList<Beacon3D>()
-        val estLabelWidthPx = 56f * camera.density
-        val safeMinLabelLeftPx = 12f * camera.density
+        val estLabelWidthPx = 62f * camera.density
+        val safeMinLabelLeftPx = 14f * camera.density
         val safeMaxLabelRightPx = camera.viewportWidthPx - 36f * camera.density
+        val isGalleryMode = horizonMorph > 0.5f
 
         for (idx in cols.indices) {
             val wy = colYs[idx]
@@ -1501,7 +1496,7 @@ object Sculpted3DEngine {
                     lead.urgency == TaskUrgency.CRITICAL ||
                     lead.urgency == TaskUrgency.IN_PROGRESS))
             val baseHoverDp = if (isPriority) PRIORITY_BEACON_HOVER_DP else NORMAL_BEACON_HOVER_DP
-            val hoverDp = baseHoverDp + 8.5f * focalBloom + if (isFocused) 5f else 0f
+            val hoverDp = baseHoverDp + 8.0f * focalBloom + if (isFocused) 4.5f else 0f
 
             val groundShadow = project(wx + 3.5f, wy + 2.5f, RIBBON_TOP_Z_DP + 0.2f, camera)
             val stemBase = project(wx, wy, RIBBON_TOP_Z_DP, camera)
@@ -1514,18 +1509,12 @@ object Sculpted3DEngine {
                 task.title.take(8)
             }
 
-            // Place crisp upright billboard micro-label OUTWARD onto the clean terrace margin away from the ribbon bend,
-            // only flipping inward if genuinely too close to the left screen edge or right Mini-Map Scrubber!
-            val labelOffsetPx = 18f * camera.density * headCenter.scale
-            val fitsLeft = (headCenter.x - labelOffsetPx - estLabelWidthPx) >= safeMinLabelLeftPx
+            // Scheme C Unified Reading Column:
+            // ALL frameless upright typography flows cleanly in the open RIGHT zone beside each floating jewel —
+            // ZERO airborne cylindrical arch ever crosses a single character, and the outer-right bypass rod sits clearly beyond!
+            val labelOffsetPx = (if (isGalleryMode) 22f else 21f) * camera.density * headCenter.scale
             val fitsRight = (headCenter.x + labelOffsetPx + estLabelWidthPx) <= safeMaxLabelRightPx
-            val preferRightSide = when {
-                wx >= 0f && fitsRight -> true
-                wx < 0f && fitsLeft -> false
-                fitsRight -> true
-                fitsLeft -> false
-                else -> headCenter.x < camera.viewportWidthPx * 0.5f
-            }
+            val preferRightSide = fitsRight || isGalleryMode || headCenter.x < camera.viewportWidthPx * 0.72f
             val lx = if (preferRightSide) {
                 (headCenter.x + labelOffsetPx).coerceAtMost((safeMaxLabelRightPx - estLabelWidthPx).coerceAtLeast(safeMinLabelLeftPx))
             } else {
@@ -1533,20 +1522,20 @@ object Sculpted3DEngine {
             }
             var ly = headCenter.y - 4f * camera.density
 
-            // Nudge label away if it would overlap the `此刻 HH:mm` glass blade!
+            // Nudge label away if it would overlap the `此刻 HH:mm` floating tag!
             if (nowBlade != null &&
-                abs(lx - nowBlade.centerAnchor.x) < 72f * camera.density &&
-                abs(ly - nowBlade.centerAnchor.y) < 30f * camera.density
+                abs(lx - nowBlade.centerAnchor.x) < 76f * camera.density &&
+                abs(ly - nowBlade.centerAnchor.y) < 32f * camera.density
             ) {
                 ly = if (ly <= nowBlade.centerAnchor.y) {
-                    nowBlade.centerAnchor.y - 34f * camera.density
+                    nowBlade.centerAnchor.y - 36f * camera.density
                 } else {
-                    nowBlade.centerAnchor.y + 30f * camera.density
+                    nowBlade.centerAnchor.y + 32f * camera.density
                 }
             }
 
             // Soft depth-based alpha softening (farther up slightly softer, focal crystal clear)
-            val depthAlpha = (0.76f + (headCenter.scale - 0.85f) * 1.1f).coerceIn(0.70f, 1f)
+            val depthAlpha = (0.78f + (headCenter.scale - 0.85f) * 1.1f).coerceIn(0.72f, 1f)
             val labelAlpha = when {
                 isFocused -> 1f
                 focalBloom > 0.01f -> depthAlpha + (1f - depthAlpha) * focalBloom
@@ -1587,13 +1576,13 @@ object Sculpted3DEngine {
             )
         }
 
-        // Gentle vertical de-overlap pass on upright billboard micro-labels so nearby tasks stay readable
-        val minLabelVertGapPx = 26f * camera.density
+        // Gentle vertical de-overlap pass on frameless upright typography so nearby tasks stay airy & legible
+        val minLabelVertGapPx = 30f * camera.density
         val adjusted = raw.sortedBy { it.labelPos.y }.toMutableList()
         for (i in 1 until adjusted.size) {
             val prev = adjusted[i - 1]
             val cur = adjusted[i]
-            if (abs(cur.labelPos.x - prev.labelPos.x) < 68f * camera.density) {
+            if (abs(cur.labelPos.x - prev.labelPos.x) < 76f * camera.density) {
                 val gap = cur.labelPos.y - prev.labelPos.y
                 if (gap < minLabelVertGapPx) {
                     adjusted[i] = cur.copy(
