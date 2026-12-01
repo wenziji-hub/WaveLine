@@ -38,12 +38,16 @@ fun ZoomControlsPill(
 ) {
     val waveColors = LocalWaveLineColors.current
     val percent = (zoomScale * 100f).roundToInt()
+    val isDarkHud = waveColors.canvasBackgroundTop.red * 0.3f + waveColors.canvasBackgroundTop.green * 0.59f + waveColors.canvasBackgroundTop.blue * 0.11f < 0.45f
 
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = waveColors.cardSurface.copy(alpha = 0.90f),
-        border = BorderStroke(1.dp, waveColors.cardBorder.copy(alpha = 0.85f)),
-        shadowElevation = 4.dp,
+        color = if (isDarkHud) androidx.compose.ui.graphics.Color(0xCC111F38) else androidx.compose.ui.graphics.Color(0xE8FFFFFF),
+        border = BorderStroke(
+            0.9.dp,
+            if (isDarkHud) androidx.compose.ui.graphics.Color.White.copy(alpha = 0.18f) else waveColors.cardBorder.copy(alpha = 0.78f)
+        ),
+        shadowElevation = 8.dp,
         modifier = modifier
     ) {
         Row(

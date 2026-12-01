@@ -217,4 +217,35 @@ class TimelineNavigationEngineTest {
         assertEquals(1, dockPastMid!!.columnIndex)
         assertTrue(dockPastMid.bloom > 0.35f)
     }
+
+    @Test
+    fun livingNowOrbBouncePhysicsAndRealTimePosInterpolation_behaveAccurately() {
+        val anchors = TimelineNavigationEngine.buildMergedDateAnchors(
+            columnPositionsPx = listOf(100f, 300f, 500f),
+            columnTimestampsMillis = listOf(todayNoonMs - 3_600_000L, todayNoonMs, todayNoonMs + 3_600_000L),
+            nowPosPx = 300f,
+            nowMillis = todayNoonMs
+        )
+        // Exact midpoint timestamp (noon + 30 min) maps smoothly to pos 400f!
+        val midPos = TimelineNavigationEngine.interpolatePosAtTimestamp(todayNoonMs + 1_800_000L, anchors, 300f)
+        assertEquals(400f, midPos, 0.5f)
+        // Endpoint clamping
+        assertEquals(100f, TimelineNavigationEngine.interpolatePosAtTimestamp(todayNoonMs - 99_000_000L, anchors, 300f), 0.1f)
+        assertEquals(500f, TimelineNavigationEngine.interpolatePosAtTimestamp(todayNoonMs + 99_000_000L, anchors, 300f), 0.1f)
+
+        // Touchdown impact phase (p = 0.05): on ground, squashed wide, bright caustic flash + splash sparks!
+        val impact = TimelineNavigationEngine.computeBouncingNowOrbPhysics(0.05f)
+        assertEquals("At touchdown orb must contact ground", 0f, impact.heightNorm, 0.001f)
+        assertTrue("Touchdown must squash horizontally wide", impact.scaleX > 1.15f)
+        assertTrue("Touchdown must compress vertically flat", impact.scaleY < 0.85f)
+        assertTrue("Touchdown must emit bright caustic flash", impact.impactFlashAlpha > 0.5f)
+        assertTrue("Touchdown must emit expanding ripple 1", impact.ripple1Alpha > 0.5f)
+        assertTrue("Touchdown must emit splash sparks", impact.splashAlpha > 0.5f)
+
+        // Flight apex (p = 0.565): maximum altitude ~1.0, ripples still softly expanding!
+        val apex = TimelineNavigationEngine.computeBouncingNowOrbPhysics(0.565f)
+        assertTrue("Apex height must peak near 1.0", apex.heightNorm > 0.96f)
+        assertEquals("Flash fades out by apex", 0f, apex.impactFlashAlpha, 0.001f)
+        assertTrue("Secondary water ripple still visible during flight", apex.ripple2Alpha > 0.1f)
+    }
 }

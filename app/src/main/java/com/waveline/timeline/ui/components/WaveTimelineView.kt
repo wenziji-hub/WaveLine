@@ -474,6 +474,15 @@ fun WaveTimelineView(
         ),
         label = "energy_flow"
     )
+    val bouncePhaseState = infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1150, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "h_now_bounce"
+    )
 
     val microPillTextStyle = remember {
         TextStyle(fontSize = 9.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.1).sp)
@@ -1715,22 +1724,19 @@ fun WaveTimelineView(
                         }
                     }
 
-                    // 7. Static NOW vertical hairline + core jewel
+                    // 7. Static NOW vertical hairline (living bouncing orb renders in Layer B!)
                     if (stage.nowXPx in (visLeft - 40f)..(visRight + 40f)) {
-                        val nowY = stage.sampledBaseWave.evalCrossAtAxis(stage.nowXPx, morphP)
                         drawLine(
                             brush = Brush.verticalGradient(
-                                listOf(waveColors.nowBeaconColor.copy(alpha = 0.68f), waveColors.nowBeaconColor.copy(alpha = 0.34f), Color.Transparent),
+                                listOf(waveColors.nowBeaconColor.copy(alpha = 0.62f), waveColors.nowBeaconColor.copy(alpha = 0.28f), Color.Transparent),
                                 startY = topRulerHeightPx - 3.dp.toPx(),
                                 endY = size.height - bottomMarginPx
                             ),
                             start = Offset(stage.nowXPx, topRulerHeightPx - 3.dp.toPx()),
                             end = Offset(stage.nowXPx, size.height - bottomMarginPx),
-                            strokeWidth = 1.4.dp.toPx(),
+                            strokeWidth = 1.3.dp.toPx(),
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
                         )
-                        drawCircle(waveColors.nowBeaconColor, 5.2.dp.toPx(), Offset(stage.nowXPx, nowY))
-                        drawCircle(Color.White, 2.1.dp.toPx(), Offset(stage.nowXPx, nowY))
                     }
 
                     // 8. Static Sculpted Nodes + Overlap-Culled Frameless Micro-Labels (in Proximity Pop-Out mode!)
@@ -1802,14 +1808,105 @@ fun WaveTimelineView(
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val pulseProgress = pulseProgressState.value
                     val flowPhase = flowPhaseState.value
+                    val bouncePhase = bouncePhaseState.value
                     val morphP = if (latestPendingStyleSwitch) 0f else morphAnim.value
                     val visLeft = scrollState.value - 80f
                     val visRight = scrollState.value + viewportWidthPx + 80f
 
-                    if (stage.nowXPx in visLeft..visRight) {
-                        val nowY = stage.sampledBaseWave.evalCrossAtAxis(stage.nowXPx, morphP)
-                        drawCircle(waveColors.nowBeaconColor.copy(alpha = (1f - pulseProgress) * 0.36f), (6.dp + 13.dp * pulseProgress).toPx(), Offset(stage.nowXPx, nowY), style = Stroke(1.4.dp.toPx()))
-                        drawCircle(waveColors.nowBeaconColor.copy(alpha = (1f - ((pulseProgress + 0.5f) % 1f)) * 0.20f), (6.dp + 13.dp * ((pulseProgress + 0.5f) % 1f)).toPx(), Offset(stage.nowXPx, nowY), style = Stroke(1.1.dp.toPx()))
+                    // Living flowing & bouncing NOW light-orb + curve-touchdown ripples & splash sparks!
+                    val liveNowX = TimelineNavigationEngine.interpolatePosAtTimestamp(
+                        timestampMillis = System.currentTimeMillis(),
+                        anchors = dateAnchors,
+                        fallbackPosPx = stage.nowXPx
+                    )
+                    if (liveNowX in visLeft..visRight) {
+                        val groundY = stage.sampledBaseWave.evalCrossAtAxis(liveNowX, morphP)
+                        val bounce = TimelineNavigationEngine.computeBouncingNowOrbPhysics(bouncePhase)
+                        val cyan = waveColors.nowBeaconColor
+                        val aquaLight = lerp(cyan, Color(0xFFCCFBF1), 0.45f)
+
+                        if (bounce.impactFlashAlpha > 0.02f) {
+                            val flashR = (10f + 10f * (1f - bounce.impactFlashAlpha)) * densityPx
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.65f * bounce.impactFlashAlpha),
+                                        cyan.copy(alpha = 0.45f * bounce.impactFlashAlpha),
+                                        Color.Transparent
+                                    ),
+                                    center = Offset(liveNowX, groundY),
+                                    radius = flashR
+                                ),
+                                radius = flashR,
+                                center = Offset(liveNowX, groundY)
+                            )
+                        }
+                        if (bounce.ripple1Alpha > 0.015f) {
+                            val r1 = (4.5f + 16f * bounce.ripple1Progress) * densityPx
+                            drawOval(
+                                color = cyan.copy(alpha = bounce.ripple1Alpha * 0.72f),
+                                topLeft = Offset(liveNowX - r1, groundY - r1 * 0.55f),
+                                size = Size(r1 * 2f, r1 * 1.10f),
+                                style = Stroke(width = 1.6.dp.toPx())
+                            )
+                        }
+                        if (bounce.ripple2Alpha > 0.015f) {
+                            val r2 = (4.5f + 18f * bounce.ripple2Progress) * densityPx
+                            drawOval(
+                                color = aquaLight.copy(alpha = bounce.ripple2Alpha * 0.56f),
+                                topLeft = Offset(liveNowX - r2, groundY - r2 * 0.55f),
+                                size = Size(r2 * 2f, r2 * 1.10f),
+                                style = Stroke(width = 1.15.dp.toPx())
+                            )
+                        }
+                        if (bounce.splashAlpha > 0.02f) {
+                            val sp = bounce.splashProgress
+                            for (k in 0 until 5) {
+                                val angle = -2.55 + k * 0.48
+                                val dist = (4f + 14f * sp) * densityPx
+                                val sx = liveNowX + kotlin.math.cos(angle).toFloat() * dist
+                                val sy = groundY + kotlin.math.sin(angle).toFloat() * dist
+                                val sr = (1.9f - 1.0f * sp).coerceAtLeast(0.6f) * densityPx
+                                drawCircle(color = Color.White.copy(alpha = bounce.splashAlpha * 0.90f), radius = sr, center = Offset(sx, sy))
+                            }
+                        }
+                        val hopPx = 12.dp.toPx() * bounce.heightNorm
+                        val orbX = liveNowX
+                        val orbY = groundY - hopPx
+                        val baseR = 5.8.dp.toPx()
+                        val rx = baseR * bounce.scaleX
+                        val ry = baseR * bounce.scaleY
+                        if (bounce.heightNorm > 0.08f) {
+                            drawLine(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(aquaLight.copy(alpha = 0.40f), Color.Transparent),
+                                    startY = orbY,
+                                    endY = groundY
+                                ),
+                                start = Offset(orbX, orbY),
+                                end = Offset(liveNowX, groundY),
+                                strokeWidth = 3.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(cyan.copy(alpha = 0.42f), Color.Transparent),
+                                center = Offset(orbX, orbY),
+                                radius = baseR * 2.2f
+                            ),
+                            radius = baseR * 2.2f,
+                            center = Offset(orbX, orbY)
+                        )
+                        drawOval(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color.White, aquaLight, cyan),
+                                center = Offset(orbX - rx * 0.28f, orbY - ry * 0.28f),
+                                radius = maxOf(rx, ry) * 1.55f
+                            ),
+                            topLeft = Offset(orbX - rx, orbY - ry),
+                            size = Size(rx * 2f, ry * 2f)
+                        )
                     }
 
                     stage.dualBridgeDraws.forEach { bd ->

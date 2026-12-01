@@ -3,11 +3,13 @@ package com.waveline.timeline
 import com.waveline.timeline.data.local.entity.CategoryEntity
 import com.waveline.timeline.data.local.entity.TaskWithDetails
 import com.waveline.timeline.data.local.entity.TimelineTaskEntity
+import com.waveline.timeline.domain.layout.ArchSide3D
 import com.waveline.timeline.domain.layout.Camera3DConfig
 import com.waveline.timeline.domain.layout.ProjectedPoint3D
 import com.waveline.timeline.domain.layout.Scene3DSnapshot
 import com.waveline.timeline.domain.layout.Sculpted3DEngine
 import com.waveline.timeline.domain.layout.StarBridgeGeometry
+import com.waveline.timeline.domain.layout.TimelineNavigationEngine
 import com.waveline.timeline.domain.layout.WaveLayoutEngine
 import com.waveline.timeline.domain.layout.ZoomAdaptiveSpanState
 import com.waveline.timeline.domain.model.TimeScale
@@ -121,7 +123,8 @@ class Sculpted3DEngineTest {
             scrollWorldY = world.nowWorldY
         )
 
-        // 1. Settled reading state: NEVER shows all arches at once; strictly <= 2 non-crossing arches!
+        // 1. Settled reading state: unified 2D-matching bridge logic + opposite-flank side-bypass ("遇到交叉旁边开路")!
+        //    Strictly ZERO same-flank crossings & strictly <= 2 inner-contained layers per flank!
         val settledScene = Sculpted3DEngine.buildScene(
             layout = layout,
             camera = cam,
@@ -136,23 +139,30 @@ class Sculpted3DEngineTest {
             previousElevatedArchTaskIds = emptySet(),
             zoneId = zone
         )
-        assertTrue("At least 1 relevant focal arch should elevate when settled", settledScene.elevatedArches.isNotEmpty())
-        assertTrue(
-            "3D view must NEVER dump all arches at once (strict budget <= 2)",
-            settledScene.elevatedArches.size <= Sculpted3DEngine.MAX_AMBIENT_3D_ARCHES
-        )
-        for (i in settledScene.elevatedArches.indices) {
-            for (j in i + 1 until settledScene.elevatedArches.size) {
-                val a = settledScene.elevatedArches[i]
-                val b = settledScene.elevatedArches[j]
-                assertFalse(
-                    "Elevated 3D arches must NEVER strictly interleave!",
-                    StarBridgeGeometry.strictlyInterleaves(a.startWorldY, a.endWorldY, b.startWorldY, b.endWorldY)
-                )
+        assertTrue("Expected visible 3D cylindrical arches when settled", settledScene.elevatedArches.size >= 2)
+        for (flank in ArchSide3D.entries) {
+            val flankArches = settledScene.elevatedArches.filter { it.side == flank }
+            for (i in flankArches.indices) {
+                for (j in i + 1 until flankArches.size) {
+                    val a = flankArches[i]
+                    val b = flankArches[j]
+                    assertFalse(
+                        "Same-flank ($flank) elevated 3D arches must NEVER strictly interleave!",
+                        StarBridgeGeometry.strictlyInterleaves(a.startWorldY, a.endWorldY, b.startWorldY, b.endWorldY)
+                    )
+                }
+            }
+            for (outer in flankArches) {
+                val innerCount = flankArches.count { inn ->
+                    inn !== outer &&
+                        inn.startWorldY >= outer.startWorldY - 0.75f && inn.endWorldY <= outer.endWorldY + 0.75f &&
+                        (inn.endWorldY - inn.startWorldY) < (outer.endWorldY - outer.startWorldY) - 0.75f
+                }
+                assertTrue("Per-flank inner-contained layers must be <= 2 (had $innerCount)", innerCount <= 2)
             }
         }
-        assertNotNull("NOW glass blade must render when camera is at NOW", settledScene.nowBlade)
-        assertTrue("Stepped day terraces must be generated", settledScene.terraces.size >= 2)
+        assertNotNull("NOW anchor must render when camera is at NOW", settledScene.nowBlade)
+        assertTrue("Stepped day terraces must be generated with architectural grid lines", settledScene.terraces.size >= 2 && settledScene.terraces.any { it.gridLines.isNotEmpty() })
 
         // 2. Rapid fling (>= 750dp/s): dampens new ambient 3D arches while KEEPING continuous scroll-wave focal bloom alive!
         val flingScene = Sculpted3DEngine.buildScene(
@@ -290,6 +300,75 @@ class Sculpted3DEngineTest {
         )
         assertEquals("Short crowded span 12 should fold at 0.40x zoom-out", ZoomAdaptiveSpanState.FOLDED_SHORT, sceneOut.spanStates[12L])
         assertEquals("Macro span 10 should become ACTIVE at 0.40x zoom-out", ZoomAdaptiveSpanState.ACTIVE_BRIDGE, sceneOut.spanStates[10L])
+    }
+
+    @Test
+    fun v82OppositeFlankCrossingBypassAndMaxZoomLocalSurvival_holdIn3D() {
+        fun at(hour: Int, min: Int): Long =
+            baseDay.atTime(hour, min).atZone(zone).toInstant().toEpochMilli()
+
+        // K3 mutually crossing spans: A [09:00, 14:00], B [11:00, 16:00], C [13:00, 18:00]!
+        // Two MUST split onto opposite 3D flanks (LEFT vs RIGHT), and the 3rd MUST open a lateral bypass detour tube!
+        val tasks = listOf(
+            TaskWithDetails(TimelineTaskEntity(21L, "跨桥A", categoryId = 1L, startTimeMillis = at(9, 0), deadlineMillis = at(14, 0)), workCat),
+            TaskWithDetails(TimelineTaskEntity(22L, "跨桥B", categoryId = 3L, startTimeMillis = at(11, 0), deadlineMillis = at(16, 0)), studyCat),
+            TaskWithDetails(TimelineTaskEntity(23L, "跨桥C", categoryId = 2L, startTimeMillis = at(13, 0), deadlineMillis = at(18, 0)), healthCat)
+        )
+        val layout = WaveLayoutEngine.buildLayout(
+            tasks = tasks,
+            nowMillis = at(13, 30),
+            layoutMode = TimelineLayoutMode.PEAK_TROUGH,
+            timeScale = TimeScale.DAY,
+            selectedCategoryId = null,
+            isolateCategory = false,
+            showCompleted = true,
+            zoneId = zone
+        )
+        val world = Sculpted3DEngine.computeWorldGeometry(layout, 1.0f, zone)
+        val cam = Camera3DConfig(1080f, 2160f, 3f, scrollWorldY = world.nowWorldY, zoomScale = 1.0f)
+        val scene = Sculpted3DEngine.buildScene(
+            layout = layout,
+            camera = cam,
+            fromStyle = WaveCurveStyle.ORGANIC_HILLS,
+            toStyle = WaveCurveStyle.ORGANIC_HILLS,
+            morphProgress = 1f,
+            nowMillis = at(13, 30),
+            focusedTaskId = null,
+            pinnedFocalColumnIndex = null,
+            scrollVelocityDpPerSec = 0f,
+            showFloatingArches = true,
+            previousElevatedArchTaskIds = emptySet(),
+            zoneId = zone
+        )
+        assertEquals("Two crossing arches should split cleanly to opposite 3D flanks!", 2, scene.elevatedArches.size)
+        assertEquals(
+            "Crossing arches MUST occupy opposite LEFT & RIGHT flanks!",
+            setOf(ArchSide3D.LEFT, ArchSide3D.RIGHT),
+            scene.elevatedArches.map { it.side }.toSet()
+        )
+        assertTrue(
+            "3rd K3 mutually-crossing bridge must open a lateral bypass detour tube!",
+            scene.recessedRails.any { it.isBypassDetour }
+        )
+
+        // Max zoom 2.20x survival check: must NEVER drop to 0 elevated arches when local bridges intersect viewport!
+        val worldMax = Sculpted3DEngine.computeWorldGeometry(layout, 2.20f, zone)
+        val camMax = Camera3DConfig(1080f, 2160f, 3f, scrollWorldY = worldMax.nowWorldY, zoomScale = 2.20f)
+        val sceneMax = Sculpted3DEngine.buildScene(
+            layout = layout,
+            camera = camMax,
+            fromStyle = WaveCurveStyle.ORGANIC_HILLS,
+            toStyle = WaveCurveStyle.ORGANIC_HILLS,
+            morphProgress = 1f,
+            nowMillis = at(13, 30),
+            focusedTaskId = null,
+            pinnedFocalColumnIndex = null,
+            scrollVelocityDpPerSec = 0f,
+            showFloatingArches = true,
+            previousElevatedArchTaskIds = emptySet(),
+            zoneId = zone
+        )
+        assertTrue("Max zoom 2.20x must keep local 3D cylindrical bridges visible!", sceneMax.elevatedArches.isNotEmpty())
     }
 
     @Test
@@ -561,9 +640,9 @@ class Sculpted3DEngineTest {
             )
         }
 
-        File(outDir, "preview_3d_dark_default.svg").writeText(renderSceneToSvg(defaultScene, darkTheme = true))
-        File(outDir, "preview_3d_light_default.svg").writeText(renderSceneToSvg(defaultScene, darkTheme = false))
-        File(outDir, "preview_3d_dark_peek_18deg.svg").writeText(renderSceneToSvg(peekScene, darkTheme = true))
+        File(outDir, "preview_3d_dark_default.svg").writeText(renderSceneToSvg(defaultScene, darkTheme = true, bouncePhase = 0.48f))
+        File(outDir, "preview_3d_light_default.svg").writeText(renderSceneToSvg(defaultScene, darkTheme = false, bouncePhase = 0.06f))
+        File(outDir, "preview_3d_dark_peek_18deg.svg").writeText(renderSceneToSvg(peekScene, darkTheme = true, bouncePhase = 0.08f))
         File(outDir, "preview_3d_scene_dump.json").writeText(exportSceneToJson(defaultScene))
 
         assertTrue(File(outDir, "preview_3d_dark_default.svg").length() > 1000L)
@@ -639,23 +718,26 @@ class Sculpted3DEngineTest {
         return sb.toString()
     }
 
-    private fun renderSceneToSvg(scene: Scene3DSnapshot, darkTheme: Boolean): String {
+    private fun renderSceneToSvg(scene: Scene3DSnapshot, darkTheme: Boolean, bouncePhase: Float = 0.06f): String {
         val w = scene.camera.viewportWidthPx.toInt()
         val h = scene.camera.viewportHeightPx.toInt()
-        val bgTop = if (darkTheme) "#071022" else "#EAF2FC"
-        val bgMid = if (darkTheme) "#0D1B36" else "#F5F9FF"
-        val bgBot = if (darkTheme) "#060B18" else "#E2EDF9"
-        val sb = StringBuilder(24_576)
+        val bgTop = if (darkTheme) "#060E1F" else "#E3EEF9"
+        val bgMid = if (darkTheme) "#0E1E3C" else "#F4F9FF"
+        val bgBot = if (darkTheme) "#040914" else "#DCE9F7"
+        val sb = StringBuilder(32_768)
         sb.append("""<svg xmlns="http://www.w3.org/2000/svg" width="$w" height="$h" viewBox="0 0 $w $h">""").append('\n')
         sb.append("  <defs>\n")
-        sb.append("""    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="$bgTop"/><stop offset="55%" stop-color="$bgMid"/><stop offset="100%" stop-color="$bgBot"/></linearGradient>""").append('\n')
-        sb.append("""    <radialGradient id="skyHalo1" cx="22%" cy="14%" r="72%"><stop offset="0%" stop-color="#38BDF8" stop-opacity="${if (darkTheme) "0.18" else "0.12"}"/><stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/></radialGradient>""").append('\n')
-        sb.append("""    <radialGradient id="skyHalo2" cx="84%" cy="72%" r="65%"><stop offset="0%" stop-color="#A78BFA" stop-opacity="${if (darkTheme) "0.12" else "0.08"}"/><stop offset="100%" stop-color="#A78BFA" stop-opacity="0"/></radialGradient>""").append('\n')
-        sb.append("""    <linearGradient id="terraceTop" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${if (darkTheme) "#2B466E" else "#FFFFFF"}" stop-opacity="${if (darkTheme) "0.56" else "0.86"}"/><stop offset="52%" stop-color="${if (darkTheme) "#162744" else "#F1F7FE"}" stop-opacity="${if (darkTheme) "0.44" else "0.74"}"/><stop offset="100%" stop-color="${if (darkTheme) "#111F39" else "#E4EFFB"}" stop-opacity="${if (darkTheme) "0.54" else "0.78"}"/></linearGradient>""").append('\n')
-        sb.append("""    <linearGradient id="terraceWall" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${if (darkTheme) "#28436B" else "#E4F0FC"}" stop-opacity="${if (darkTheme) "0.58" else "0.82"}"/><stop offset="100%" stop-color="${if (darkTheme) "#0D1B35" else "#CBDDF1"}" stop-opacity="${if (darkTheme) "0.64" else "0.72"}"/></linearGradient>""").append('\n')
-        sb.append("""    <linearGradient id="ribbon" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#67E8F9" stop-opacity="0.86"/><stop offset="52%" stop-color="#60A5FA" stop-opacity="0.84"/><stop offset="100%" stop-color="#A78BFA" stop-opacity="0.82"/></linearGradient>""").append('\n')
-        sb.append("""    <linearGradient id="ribbonWall" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#1E4B78" stop-opacity="0.62"/><stop offset="100%" stop-color="#2E2364" stop-opacity="0.60"/></linearGradient>""").append('\n')
-        sb.append("""    <linearGradient id="archGlass" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#34D399" stop-opacity="0.70"/><stop offset="35%" stop-color="#38BDF8" stop-opacity="0.64"/><stop offset="70%" stop-color="#A78BFA" stop-opacity="0.68"/><stop offset="100%" stop-color="#FB7185" stop-opacity="0.72"/></linearGradient>""").append('\n')
+        sb.append("""    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="$bgTop"/><stop offset="52%" stop-color="$bgMid"/><stop offset="100%" stop-color="$bgBot"/></linearGradient>""").append('\n')
+        sb.append("""    <radialGradient id="skyHalo1" cx="22%" cy="14%" r="72%"><stop offset="0%" stop-color="#38BDF8" stop-opacity="${if (darkTheme) "0.20" else "0.14"}"/><stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/></radialGradient>""").append('\n')
+        sb.append("""    <radialGradient id="skyHalo2" cx="84%" cy="72%" r="65%"><stop offset="0%" stop-color="#A78BFA" stop-opacity="${if (darkTheme) "0.14" else "0.09"}"/><stop offset="100%" stop-color="#A78BFA" stop-opacity="0"/></radialGradient>""").append('\n')
+        sb.append("""    <linearGradient id="terraceTop" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${if (darkTheme) "#2E4D7B" else "#FFFFFF"}" stop-opacity="${if (darkTheme) "0.64" else "0.90"}"/><stop offset="52%" stop-color="${if (darkTheme) "#152645" else "#F3F8FF"}" stop-opacity="${if (darkTheme) "0.52" else "0.78"}"/><stop offset="100%" stop-color="${if (darkTheme) "#101E38" else "#E1EEFC"}" stop-opacity="${if (darkTheme) "0.58" else "0.84"}"/></linearGradient>""").append('\n')
+        sb.append("""    <linearGradient id="terraceWall" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${if (darkTheme) "#335588" else "#E0EEFD"}" stop-opacity="${if (darkTheme) "0.64" else "0.86"}"/><stop offset="100%" stop-color="${if (darkTheme) "#0B1830" else "#C3D7EF"}" stop-opacity="${if (darkTheme) "0.72" else "0.76"}"/></linearGradient>""").append('\n')
+        sb.append("""    <linearGradient id="ribbon" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#67E8F9" stop-opacity="0.88"/><stop offset="52%" stop-color="#60A5FA" stop-opacity="0.86"/><stop offset="100%" stop-color="#A78BFA" stop-opacity="0.84"/></linearGradient>""").append('\n')
+        sb.append("""    <linearGradient id="ribbonWall" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#1E4B78" stop-opacity="0.66"/><stop offset="100%" stop-color="#2E2364" stop-opacity="0.62"/></linearGradient>""").append('\n')
+        sb.append("""    <linearGradient id="cylBelly" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${if (darkTheme) "#0B5D4A" else "#0F766E"}"/><stop offset="35%" stop-color="${if (darkTheme) "#1A4D7C" else "#0284C7"}"/><stop offset="70%" stop-color="${if (darkTheme) "#4C3584" else "#7C3AED"}"/><stop offset="100%" stop-color="${if (darkTheme) "#7F253E" else "#E11D48"}"/></linearGradient>""").append('\n')
+        sb.append("""    <linearGradient id="cylCore" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#10B981"/><stop offset="35%" stop-color="#38BDF8"/><stop offset="70%" stop-color="#A78BFA"/><stop offset="100%" stop-color="#FB7185"/></linearGradient>""").append('\n')
+        sb.append("""    <linearGradient id="cylCrown" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#86EFAC"/><stop offset="35%" stop-color="#BAE6FD"/><stop offset="70%" stop-color="#DDD6FE"/><stop offset="100%" stop-color="#FECDD3"/></linearGradient>""").append('\n')
+        sb.append("""    <radialGradient id="nowOrbGrad" cx="35%" cy="32%" r="68%"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="32%" stop-color="#CCFBF1"/><stop offset="68%" stop-color="#38BDF8"/><stop offset="100%" stop-color="#0C4A6E"/></radialGradient>""").append('\n')
         sb.append("""    <filter id="softBlur" x="-25%" y="-25%" width="150%" height="150%"><feGaussianBlur stdDeviation="14"/></filter>""").append('\n')
         sb.append("""    <filter id="glowBlur" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="18"/></filter>""").append('\n')
         sb.append("  </defs>\n")
@@ -663,15 +745,19 @@ class Sculpted3DEngineTest {
         sb.append("""  <rect width="$w" height="$h" fill="url(#skyHalo1)"/>""").append('\n')
         sb.append("""  <rect width="$w" height="$h" fill="url(#skyHalo2)"/>""").append('\n')
 
-        // 1. Chamfered Translucent Frosted-Glass Day Terraces (rounded corners + feathered shadows!)
-        val tRim = if (darkTheme) "rgba(255,255,255,0.28)" else "rgba(255,255,255,0.95)"
-        val tLabelCol = if (darkTheme) "rgba(203,213,225,0.78)" else "rgba(71,85,105,0.82)"
+        // 1. Sculpted Architectural Frosted-Glass Day Terraces (levitation underglow + etched grid + Date Emblem Pill!)
+        val tRim = if (darkTheme) "rgba(255,255,255,0.34)" else "rgba(255,255,255,0.96)"
+        val tLabelCol = if (darkTheme) "rgba(226,232,240,0.92)" else "rgba(30,41,59,0.88)"
+        val gridCol = if (darkTheme) "rgba(147,197,253,0.12)" else "rgba(59,130,246,0.10)"
         val showLeftWall = scene.camera.effectiveYawDeg > 0f
 
         scene.terraces.forEach { t ->
             val cornerPx = 54f * t.topFL.scale.coerceIn(0.8f, 1.15f)
             val shPath = svgRoundedQuad(t.shadowBL, t.shadowBR, t.shadowFR, t.shadowFL, cornerPx)
-            sb.append("""  <path d="$shPath" fill="${if (darkTheme) "rgba(2,7,20,0.42)" else "rgba(15,23,42,0.12)"}" filter="url(#softBlur)"/>""").append('\n')
+            if (t.isToday) {
+                sb.append("""  <path d="$shPath" fill="rgba(56,189,248,${if (darkTheme) "0.18" else "0.11"})" filter="url(#glowBlur)"/>""").append('\n')
+            }
+            sb.append("""  <path d="$shPath" fill="${if (darkTheme) "rgba(1,5,16,0.46)" else "rgba(15,23,42,0.13)"}" filter="url(#softBlur)"/>""").append('\n')
             val frontWall = svgRoundedQuad(t.topFL, t.topFR, t.botFR, t.botFL, 16f)
             sb.append("""  <path d="$frontWall" fill="url(#terraceWall)"/>""").append('\n')
             if (showLeftWall) {
@@ -680,26 +766,45 @@ class Sculpted3DEngineTest {
                 sb.append("""  <polygon points="${f(t.topBR.x)},${f(t.topBR.y)} ${f(t.topFR.x)},${f(t.topFR.y)} ${f(t.botFR.x)},${f(t.botFR.y)} ${f(t.botBR.x)},${f(t.botBR.y)}" fill="url(#terraceWall)" fill-opacity="0.86"/>""").append('\n')
             }
             val topPath = svgRoundedQuad(t.topBL, t.topBR, t.topFR, t.topFL, cornerPx)
-            sb.append("""  <path d="$topPath" fill="url(#terraceTop)" stroke="$tRim" stroke-width="${if (t.isToday) "3.8" else "2.6"}"/>""").append('\n')
-            sb.append("""  <text x="${f(t.labelPos.x)}" y="${f(t.labelPos.y)}" fill="$tLabelCol" font-size="30" font-family="sans-serif" font-weight="600" text-anchor="middle" transform="rotate(${f(t.labelAngleDeg)} ${f(t.labelPos.x)} ${f(t.labelPos.y)})">${escXml(t.label)}</text>""").append('\n')
+            sb.append("""  <path d="$topPath" fill="url(#terraceTop)" stroke="$tRim" stroke-width="${if (t.isToday) "4.2" else "2.8"}"/>""").append('\n')
+            t.gridLines.forEach { (pA, pB) ->
+                sb.append("""  <line x1="${f(pA.x)}" y1="${f(pA.y)}" x2="${f(pB.x)}" y2="${f(pB.y)}" stroke="$gridCol" stroke-width="2.2" stroke-linecap="round"/>""").append('\n')
+            }
+            val pillW = t.label.length * 26f + 74f
+            val pillH = 54f
+            val px = t.labelPos.x - pillW * 0.5f
+            val py = t.labelPos.y - pillH * 0.5f
+            sb.append("""  <g transform="rotate(${f(t.labelAngleDeg)} ${f(t.labelPos.x)} ${f(t.labelPos.y)})">""").append('\n')
+            sb.append("""    <rect x="${f(px)}" y="${f(py)}" width="${f(pillW)}" height="$pillH" rx="27" fill="${if (darkTheme) "rgba(13,30,59,0.72)" else "rgba(255,255,255,0.82)"}" stroke="${if (t.isToday) "rgba(56,189,248,0.48)" else "rgba(255,255,255,0.24)"}" stroke-width="2.2"/>""").append('\n')
+            if (t.isToday) {
+                sb.append("""    <circle cx="${f(px + 28f)}" cy="${f(t.labelPos.y)}" r="7" fill="#38BDF8"/>""").append('\n')
+            }
+            sb.append("""    <text x="${f(t.labelPos.x + if (t.isToday) 10f else 0f)}" y="${f(t.labelPos.y + 10f)}" fill="$tLabelCol" font-size="28" font-family="sans-serif" font-weight="600" text-anchor="middle">${escXml(t.label)}</text>""").append('\n')
+            sb.append("  </g>\n")
         }
 
-        // 2. Whisper-Thin Recessed Terrace Glass Threads (NO heavy dark trenches!)
+        // 2. Recessed Terrace Glass Threads & Lateral Bypass Cylindrical Detours
         scene.recessedRails.forEach { r ->
             if (r.points.size >= 2) {
                 val pathD = svgSmoothCurve(r.points)
                 val colHex = "#${(r.arc.categoryColorHex and 0xFFFFFFL).toString(16).padStart(6, '0')}"
-                if (r.isFoldedShort) {
-                    sb.append("""  <path d="$pathD" fill="none" stroke="$colHex" stroke-opacity="0.32" stroke-width="6" stroke-linecap="round"/>""").append('\n')
-                } else {
-                    sb.append("""  <path d="$pathD" fill="none" stroke="$colHex" stroke-opacity="0.16" stroke-width="18" stroke-linecap="round"/>""").append('\n')
-                    sb.append("""  <path d="$pathD" fill="none" stroke="$colHex" stroke-opacity="0.38" stroke-width="8.5" stroke-linecap="round"/>""").append('\n')
-                    sb.append("""  <path d="$pathD" fill="none" stroke="rgba(255,255,255,0.36)" stroke-width="2.4" stroke-linecap="round"/>""").append('\n')
+                when {
+                    r.isFoldedShort -> sb.append("""  <path d="$pathD" fill="none" stroke="$colHex" stroke-opacity="0.32" stroke-width="6" stroke-linecap="round"/>""").append('\n')
+                    r.isBypassDetour -> {
+                        sb.append("""  <path d="$pathD" fill="none" stroke="rgba(2,6,18,0.34)" stroke-width="28" stroke-linecap="round"/>""").append('\n')
+                        sb.append("""  <path d="$pathD" fill="none" stroke="$colHex" stroke-opacity="0.86" stroke-width="17" stroke-linecap="round"/>""").append('\n')
+                        sb.append("""  <path d="$pathD" fill="none" stroke="rgba(255,255,255,0.76)" stroke-width="4.2" stroke-linecap="round"/>""").append('\n')
+                    }
+                    else -> {
+                        sb.append("""  <path d="$pathD" fill="none" stroke="$colHex" stroke-opacity="0.16" stroke-width="18" stroke-linecap="round"/>""").append('\n')
+                        sb.append("""  <path d="$pathD" fill="none" stroke="$colHex" stroke-opacity="0.38" stroke-width="8.5" stroke-linecap="round"/>""").append('\n')
+                        sb.append("""  <path d="$pathD" fill="none" stroke="rgba(255,255,255,0.36)" stroke-width="2.4" stroke-linecap="round"/>""").append('\n')
+                    }
                 }
             }
         }
 
-        // 3. Seamless Liquid-Glass 3D Time-Ribbon (continuous smooth Bezier — ZERO per-segment quad seams!)
+        // 3. Seamless Liquid-Glass 3D Time-Ribbon
         if (scene.ribbonSamples.size >= 2) {
             val s = scene.ribbonSamples
             val shadowCenters = s.map {
@@ -713,7 +818,7 @@ class Sculpted3DEngineTest {
                 svgSmoothCurve(wallBot, moveToFirst = false, reversed = true) + " Z"
             sb.append("""  <path d="$wallD" fill="url(#ribbonWall)"/>""").append('\n')
             val centerD = svgSmoothCurve(s.map { it.centerTop })
-            sb.append("""  <path d="$centerD" fill="none" stroke="url(#ribbon)" stroke-opacity="${if (darkTheme) "0.26" else "0.18"}" stroke-width="86" stroke-linecap="round" filter="url(#glowBlur)"/>""").append('\n')
+            sb.append("""  <path d="$centerD" fill="none" stroke="url(#ribbon)" stroke-opacity="${if (darkTheme) "0.28" else "0.18"}" stroke-width="86" stroke-linecap="round" filter="url(#glowBlur)"/>""").append('\n')
             val topD = svgSmoothCurve(s.map { it.leftTop }, moveToFirst = true, reversed = false) +
                 svgSmoothCurve(s.map { it.rightTop }, moveToFirst = false, reversed = true) + " Z"
             sb.append("""  <path d="$topD" fill="url(#ribbon)"/>""").append('\n')
@@ -722,35 +827,105 @@ class Sculpted3DEngineTest {
             sb.append("""  <path d="${svgSmoothCurve(s.map { it.rightTop })}" fill="none" stroke="rgba(255,255,255,${if (darkTheme) "0.34" else "0.60"})" stroke-width="2.6" stroke-linecap="round"/>""").append('\n')
         }
 
-        // 4. Radiant Translucent Frosted-Crystal 3D Rainbow Arches + Aurora Glow + Anchor Foot Rings!
+        // 4. TRUE 3D GLOSSY CYLINDRICAL RAINBOW ARCHES ("圆柱感"!) + Rainbow Caustic Ground Reflections + Crystal Sockets
+        fun offsetCurve(pts: List<ProjectedPoint3D>, offsetPx: Float): List<ProjectedPoint3D> =
+            pts.indices.map { i ->
+                val p0 = pts[(i - 1).coerceAtLeast(0)]
+                val p1 = pts[(i + 1).coerceAtMost(pts.lastIndex)]
+                val tx = p1.x - p0.x
+                val ty = p1.y - p0.y
+                val len = kotlin.math.hypot(tx, ty).coerceAtLeast(0.001f)
+                var nx = -ty / len
+                var ny = tx / len
+                if (nx * -0.62f + ny * -0.78f < 0f) { nx = -nx; ny = -ny }
+                val c = pts[i]
+                ProjectedPoint3D(c.x + nx * offsetPx, c.y + ny * offsetPx, c.scale, c.depth)
+            }
+
         scene.elevatedArches.forEach { arch ->
-            val shD = svgSmoothCurve(arch.shadowCurve)
-            sb.append("""  <path d="$shD" fill="none" stroke="${if (darkTheme) "rgba(2,6,18,0.40)" else "rgba(15,23,42,0.16)"}" stroke-width="34" stroke-linecap="round" filter="url(#softBlur)"/>""").append('\n')
             val cCurve = if (arch.centerCurve.size >= 2) arch.centerCurve else arch.outerCurve
-            sb.append("""  <path d="${svgSmoothCurve(cCurve)}" fill="none" stroke="url(#archGlass)" stroke-opacity="${if (darkTheme) "0.42" else "0.26"}" stroke-width="50" stroke-linecap="round" filter="url(#glowBlur)"/>""").append('\n')
-            val sideD = svgSmoothCurve(arch.outerCurve, moveToFirst = true, reversed = false) +
-                svgSmoothCurve(arch.sideWallOuter, moveToFirst = false, reversed = true) + " Z"
-            sb.append("""  <path d="$sideD" fill="url(#archGlass)" fill-opacity="0.46"/>""").append('\n')
-            val archD = svgSmoothCurve(arch.outerCurve, moveToFirst = true, reversed = false) +
-                svgSmoothCurve(arch.innerCurve, moveToFirst = false, reversed = true) + " Z"
-            sb.append("""  <path d="$archD" fill="url(#archGlass)"/>""").append('\n')
-            sb.append("""  <path d="${svgSmoothCurve(arch.outerCurve)}" fill="none" stroke="rgba(255,255,255,0.86)" stroke-width="4.5" stroke-linecap="round"/>""").append('\n')
-            sb.append("""  <path d="${svgSmoothCurve(arch.innerCurve)}" fill="none" stroke="rgba(196,181,253,0.62)" stroke-width="2.8" stroke-linecap="round"/>""").append('\n')
+            val r = arch.tubeRadiusPx.coerceIn(12f, 24f)
+            val d = r * 2f
+            val shD = svgSmoothCurve(arch.shadowCurve)
+            sb.append("""  <path d="$shD" fill="none" stroke="${if (darkTheme) "rgba(1,5,16,0.42)" else "rgba(15,23,42,0.16)"}" stroke-width="${f(d * 1.6f)}" stroke-linecap="round" filter="url(#softBlur)"/>""").append('\n')
+            sb.append("""  <path d="$shD" fill="none" stroke="url(#cylCore)" stroke-opacity="${if (darkTheme) "0.22" else "0.14"}" stroke-width="${f(d * 0.9f)}" stroke-linecap="round" filter="url(#softBlur)"/>""").append('\n')
+            val cD = svgSmoothCurve(cCurve)
+            sb.append("""  <path d="$cD" fill="none" stroke="url(#cylCore)" stroke-opacity="${if (darkTheme) "0.34" else "0.22"}" stroke-width="${f(d * 2.1f)}" stroke-linecap="round" filter="url(#glowBlur)"/>""").append('\n')
+            // 5-layer cylindrical shading: deep underside -> core -> upper lit crown -> glossy white ridge -> bounce rim!
+            sb.append("""  <path d="${svgSmoothCurve(offsetCurve(cCurve, -r * 0.16f))}" fill="none" stroke="url(#cylBelly)" stroke-opacity="0.92" stroke-width="${f(d * 1.04f)}" stroke-linecap="round"/>""").append('\n')
+            sb.append("""  <path d="$cD" fill="none" stroke="url(#cylCore)" stroke-opacity="0.90" stroke-width="${f(d * 0.88f)}" stroke-linecap="round"/>""").append('\n')
+            sb.append("""  <path d="${svgSmoothCurve(offsetCurve(cCurve, r * 0.24f))}" fill="none" stroke="url(#cylCrown)" stroke-opacity="0.72" stroke-width="${f(d * 0.48f)}" stroke-linecap="round"/>""").append('\n')
+            sb.append("""  <path d="${svgSmoothCurve(offsetCurve(cCurve, r * 0.46f))}" fill="none" stroke="rgba(255,255,255,0.90)" stroke-width="${f(d * 0.17f)}" stroke-linecap="round"/>""").append('\n')
+            sb.append("""  <path d="${svgSmoothCurve(offsetCurve(cCurve, -r * 0.64f))}" fill="none" stroke="rgba(186,230,253,0.44)" stroke-width="${f(d * 0.09f)}" stroke-linecap="round"/>""").append('\n')
             arch.startFoot?.let { sf ->
-                sb.append("""  <circle cx="${f(sf.x)}" cy="${f(sf.y)}" r="14" fill="rgba(110,231,183,0.45)"/><circle cx="${f(sf.x)}" cy="${f(sf.y)}" r="6" fill="#FFFFFF"/>""").append('\n')
+                sb.append("""  <circle cx="${f(sf.x)}" cy="${f(sf.y)}" r="${f(r * 1.3f)}" fill="rgba(16,185,129,0.36)"/><circle cx="${f(sf.x)}" cy="${f(sf.y)}" r="${f(r * 0.72f)}" fill="#10B981" stroke="#FFFFFF" stroke-width="2.5"/>""").append('\n')
             }
             arch.endFoot?.let { ef ->
-                sb.append("""  <circle cx="${f(ef.x)}" cy="${f(ef.y)}" r="14" fill="rgba(253,164,175,0.45)"/><circle cx="${f(ef.x)}" cy="${f(ef.y)}" r="6" fill="#FFFFFF"/>""").append('\n')
+                sb.append("""  <circle cx="${f(ef.x)}" cy="${f(ef.y)}" r="${f(r * 1.3f)}" fill="rgba(251,113,133,0.36)"/><circle cx="${f(ef.x)}" cy="${f(ef.y)}" r="${f(r * 0.72f)}" fill="#FB7185" stroke="#FFFFFF" stroke-width="2.5"/>""").append('\n')
             }
         }
 
-        // 5. Rounded Frosted Crystal `此刻 HH:mm` Glass Blade
+        // 5. Living Bouncing `此刻 HH:mm` Light-Orb + 3D Perspective Ground-Impact Ripples, Flash & Starlight Sparks!
         scene.nowBlade?.let { b ->
-            sb.append("""  <line x1="${f(b.bottomLeft.x)}" y1="${f(b.bottomLeft.y)}" x2="${f(b.bottomRight.x)}" y2="${f(b.bottomRight.y)}" stroke="#38BDF8" stroke-opacity="0.30" stroke-width="32" stroke-linecap="round" filter="url(#softBlur)"/>""").append('\n')
-            sb.append("""  <line x1="${f(b.seamLeft.x)}" y1="${f(b.seamLeft.y)}" x2="${f(b.seamRight.x)}" y2="${f(b.seamRight.y)}" stroke="#38BDF8" stroke-width="9" stroke-linecap="round"/>""").append('\n')
-            val bladeD = svgRoundedQuad(b.bottomLeft, b.bottomRight, b.topRight, b.topLeft, 30f)
-            sb.append("""  <path d="$bladeD" fill="${if (darkTheme) "rgba(186,230,253,0.34)" else "rgba(255,255,255,0.78)"}" stroke="rgba(255,255,255,0.78)" stroke-width="3.2"/>""").append('\n')
-            sb.append("""  <text x="${f(b.centerAnchor.x)}" y="${f(b.centerAnchor.y)}" fill="${if (darkTheme) "#F0F9FF" else "#0C4A6E"}" font-size="34" font-family="monospace" font-weight="800" text-anchor="middle" transform="rotate(${f(b.bladeAngleDeg)} ${f(b.centerAnchor.x)} ${f(b.centerAnchor.y)})">${escXml(b.label)}</text>""").append('\n')
+            val bounce = TimelineNavigationEngine.computeBouncingNowOrbPhysics(bouncePhase)
+            val baseZ = Sculpted3DEngine.RIBBON_TOP_Z_DP + 0.4f
+            val pGround = Sculpted3DEngine.project(b.worldX, b.worldY, baseZ, scene.camera)
+            val pOrb = Sculpted3DEngine.project(b.worldX, b.worldY, baseZ + 4.5f + 28f * bounce.heightNorm, scene.camera)
+            val sc = pOrb.scale
+            // Ribbon seam line
+            sb.append("""  <line x1="${f(b.seamLeft.x)}" y1="${f(b.seamLeft.y)}" x2="${f(b.seamRight.x)}" y2="${f(b.seamRight.y)}" stroke="#38BDF8" stroke-opacity="0.58" stroke-width="5" stroke-linecap="round"/>""").append('\n')
+            // Ground contact shadow
+            val shRx = 33f * sc * (1.12f - 0.36f * bounce.heightNorm)
+            sb.append("""  <ellipse cx="${f(pGround.x)}" cy="${f(pGround.y)}" rx="${f(shRx)}" ry="${f(shRx * 0.44f)}" fill="${if (darkTheme) "rgba(2,7,20,0.42)" else "rgba(15,23,42,0.18)"}"/>""").append('\n')
+            // Touchdown caustic flash
+            if (bounce.impactFlashAlpha > 0.02f) {
+                sb.append("""  <circle cx="${f(pGround.x)}" cy="${f(pGround.y)}" r="${f(64f * sc)}" fill="#38BDF8" fill-opacity="${f(0.45f * bounce.impactFlashAlpha)}" filter="url(#glowBlur)"/>""").append('\n')
+            }
+            // Perspective-projected dual water ripples on glass ground
+            fun emitRipple(prog: Float, alpha: Float, sw: Float, col: String) {
+                if (alpha <= 0.015f) return
+                val radDp = 6f + 38f * prog
+                val pts = (0 until 24).map { k ->
+                    val ang = 2.0 * Math.PI * k / 24.0
+                    Sculpted3DEngine.project(b.worldX + radDp * kotlin.math.cos(ang).toFloat(), b.worldY + radDp * kotlin.math.sin(ang).toFloat(), baseZ, scene.camera)
+                }.joinToString(" ") { "${f(it.x)},${f(it.y)}" }
+                sb.append("""  <polygon points="$pts" fill="none" stroke="$col" stroke-opacity="${f(alpha)}" stroke-width="${f(sw * sc)}"/>""").append('\n')
+            }
+            emitRipple(bounce.ripple1Progress, bounce.ripple1Alpha, 5.5f, if (darkTheme) "#38BDF8" else "#0284C7")
+            emitRipple(bounce.ripple2Progress, bounce.ripple2Alpha, 3.6f, if (darkTheme) "#99F6E4" else "#0EA5E9")
+            // 6 starlight splash sparks
+            if (bounce.splashAlpha > 0.02f) {
+                val sp = bounce.splashProgress
+                val arcZ = 4f * sp * (1f - sp) * 14f
+                val radOut = 5f + 22f * sp
+                for (k in 0 until 6) {
+                    val ang = k * (Math.PI / 3.0) + 0.35
+                    val ps = Sculpted3DEngine.project(b.worldX + radOut * kotlin.math.cos(ang).toFloat(), b.worldY + radOut * kotlin.math.sin(ang).toFloat(), baseZ + arcZ, scene.camera)
+                    val sr = (7f - 3.8f * sp).coerceAtLeast(2.2f) * ps.scale
+                    sb.append("""  <circle cx="${f(ps.x)}" cy="${f(ps.y)}" r="${f(sr * 1.9f)}" fill="#38BDF8" fill-opacity="${f(0.48f * bounce.splashAlpha)}"/>""").append('\n')
+                    sb.append("""  <circle cx="${f(ps.x)}" cy="${f(ps.y)}" r="${f(sr)}" fill="#FFFFFF" fill-opacity="${f(0.95f * bounce.splashAlpha)}"/>""").append('\n')
+                }
+            }
+            // Airy vertical hop trail
+            if (bounce.heightNorm > 0.06f) {
+                sb.append("""  <line x1="${f(pOrb.x)}" y1="${f(pOrb.y)}" x2="${f(pGround.x)}" y2="${f(pGround.y)}" stroke="#99F6E4" stroke-opacity="0.38" stroke-width="${f(11f * sc)}" stroke-linecap="round"/>""").append('\n')
+            }
+            // Living squashed/stretched glossy crystal orb
+            val orbR = 27f * sc
+            val orx = orbR * bounce.scaleX
+            val ory = orbR * bounce.scaleY
+            sb.append("""  <circle cx="${f(pOrb.x)}" cy="${f(pOrb.y)}" r="${f(orbR * 2.3f)}" fill="#38BDF8" fill-opacity="${if (darkTheme) "0.34" else "0.22"}" filter="url(#glowBlur)"/>""").append('\n')
+            sb.append("""  <ellipse cx="${f(pOrb.x)}" cy="${f(pOrb.y)}" rx="${f(orx)}" ry="${f(ory)}" fill="url(#nowOrbGrad)"/>""").append('\n')
+            sb.append("""  <circle cx="${f(pOrb.x - orx * 0.30f)}" cy="${f(pOrb.y - ory * 0.32f)}" r="${f(orbR * 0.28f)}" fill="#FFFFFF" fill-opacity="0.94"/>""").append('\n')
+            // Sleek upright frosted `此刻 HH:mm` floating capsule docked cleanly to open side!
+            val capW = 248f
+            val capH = 68f
+            val placeRight = pGround.x < w * 0.55f
+            val capX = (if (placeRight) pGround.x + 64f * sc else pGround.x - 64f * sc - capW).coerceIn(36f, w - 108f - capW)
+            val capY = pGround.y - capH * 0.5f - 18f * bounce.heightNorm
+            sb.append("""  <rect x="${f(capX)}" y="${f(capY)}" width="$capW" height="$capH" rx="34" fill="${if (darkTheme) "rgba(13,34,68,0.88)" else "rgba(255,255,255,0.92)"}" stroke="rgba(56,189,248,0.72)" stroke-width="3"/>""").append('\n')
+            sb.append("""  <circle cx="${f(capX + 34f)}" cy="${f(capY + capH * 0.5f)}" r="8" fill="#38BDF8"/>""").append('\n')
+            sb.append("""  <text x="${f(capX + 58f)}" y="${f(capY + 45f)}" fill="${if (darkTheme) "#F0F9FF" else "#0C4A6E"}" font-size="31" font-family="monospace" font-weight="800">${escXml(b.label)}</text>""").append('\n')
         }
 
         // 6. Floating 3D Emerald Orbs & Faceted Coral Diamonds + Upright Billboard Micro-Labels

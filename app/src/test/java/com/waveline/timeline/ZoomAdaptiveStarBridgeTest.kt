@@ -282,6 +282,65 @@ class ZoomAdaptiveStarBridgeTest {
     }
 
     @Test
+    fun v82MaxZoom250Percent_hidesOversizedMacroMonstersWhilePreservingLocalStarBridges() {
+        val viewportPx = 1980f // ~660dp @ 3x density phone viewport
+        val density = 3f
+        val cfgMaxZoom = StarBridgeGeometry.computeDynamicZoomFilterConfig(
+            viewportAxisPx = viewportPx,
+            zoomScale = 2.50f,
+            densityScale = density,
+            isVertical = true,
+            viewportStartPx = 0f,
+            viewportEndPx = viewportPx
+        )
+
+        // 1. Typical max-zoom mix: 2-slot local span (1450px <= 0.92*1980=1821px) stays ACTIVE, while macro 3200px hides!
+        val localSpan = mkArc(20L, 120f, 1570f)
+        val macroSpan = mkArc(21L, -400f, 2800f)
+        val resMix = StarBridgeGeometry.resolveZoomAdaptiveVerticalSpans(
+            allSpanArcs = listOf(localSpan, macroSpan),
+            spanPixelBounds = mapOf(20L to (120f to 1570f), 21L to (-400f to 2800f)),
+            previousStates = emptyMap(),
+            filterConfig = cfgMaxZoom,
+            startPoints = mapOf(20L to GeoPoint(200f, 120f), 21L to GeoPoint(200f, -400f)),
+            endPoints = mapOf(20L to GeoPoint(200f, 1570f), 21L to GeoPoint(200f, 2800f)),
+            spineCenterXPx = 200f,
+            spineMaxExcursionPx = 4f,
+            minArchWidthPx = 24f,
+            maxArchWidthPx = 120f,
+            minTierGapPx = 14f,
+            baseShoulderPx = 38f,
+            minShoulderPx = 14f,
+            nowMillis = baseNow
+        )
+        assertEquals("Local 2-slot span must STAY VISIBLE at 250% max zoom!", ZoomAdaptiveSpanState.ACTIVE_BRIDGE, resMix.spanStates[20L])
+        assertEquals("Oversized macro monster must HIDE at 250% max zoom!", ZoomAdaptiveSpanState.HIDDEN_WIDE, resMix.spanStates[21L])
+
+        // 2. Extreme narrow-viewport max-zoom survival guarantee: even if shortest local span stretches to 1.25x viewport,
+        //    Pass 2b MUST rescue the shortest local span touching the viewport so screen NEVER goes 0-bridge empty!
+        val stretchedLocal = mkArc(30L, 200f, 2650f) // 2450px (~1.24x viewport), start visible in [0, 1980]
+        val hugeMonster = mkArc(31L, -1000f, 5000f)  // 6000px (> 2.35x viewport)
+        val resRescue = StarBridgeGeometry.resolveZoomAdaptiveVerticalSpans(
+            allSpanArcs = listOf(stretchedLocal, hugeMonster),
+            spanPixelBounds = mapOf(30L to (200f to 2650f), 31L to (-1000f to 5000f)),
+            previousStates = emptyMap(),
+            filterConfig = cfgMaxZoom,
+            startPoints = mapOf(30L to GeoPoint(200f, 200f), 31L to GeoPoint(200f, -1000f)),
+            endPoints = mapOf(30L to GeoPoint(200f, 2650f), 31L to GeoPoint(200f, 5000f)),
+            spineCenterXPx = 200f,
+            spineMaxExcursionPx = 4f,
+            minArchWidthPx = 24f,
+            maxArchWidthPx = 120f,
+            minTierGapPx = 14f,
+            baseShoulderPx = 38f,
+            minShoulderPx = 14f,
+            nowMillis = baseNow
+        )
+        assertEquals("Local shortest span must be rescued at extreme max zoom (never 0 bridges!)", ZoomAdaptiveSpanState.ACTIVE_BRIDGE, resRescue.spanStates[30L])
+        assertEquals("Huge monster span must remain HIDDEN_WIDE", ZoomAdaptiveSpanState.HIDDEN_WIDE, resRescue.spanStates[31L])
+    }
+
+    @Test
     fun allZoomScales_strictlyEnforceMaxTwoInnerContainedLayersAndZeroSameSideCrossings() {
         // Adversarial 8-span dataset combining deep 5-layer nesting + 3 sibling leaves + crossing edges!
         val tasks = listOf(

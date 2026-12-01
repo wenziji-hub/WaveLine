@@ -107,7 +107,6 @@ import com.waveline.timeline.domain.layout.Arch3D
 import com.waveline.timeline.domain.layout.Beacon3D
 import com.waveline.timeline.domain.layout.Camera3DConfig
 import com.waveline.timeline.domain.layout.DayTerrace3D
-import com.waveline.timeline.domain.layout.NowBlade3D
 import com.waveline.timeline.domain.layout.OffscreenDirection
 import com.waveline.timeline.domain.layout.ProjectedPoint3D
 import com.waveline.timeline.domain.layout.RecessedRail3D
@@ -138,6 +137,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sin
@@ -497,6 +497,16 @@ fun Sculpted3DTimelineView(
         ),
         label = "s3d_flow"
     )
+    // Nimble living bounce cycle (~1.15s) for the flowing `此刻` light-orb & ground-impact ripples (ONLY read in Layer B!)
+    val bouncePhaseState = infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1150, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "s3d_now_bounce"
+    )
 
     // Precomputed world geometry (recomputes ONLY when layout or zoom changes — NEVER on scroll/focus!)
     val world = remember(layout, zoomScale, zoneId) {
@@ -697,15 +707,17 @@ fun Sculpted3DTimelineView(
                 Brush.verticalGradient(
                     colors = if (isDark) {
                         listOf(
-                            lerp(waveColors.canvasBackgroundTop, Color(0xFF0A1326), 0.55f),
-                            lerp(waveColors.canvasBackgroundBottom, Color(0xFF11203B), 0.45f),
-                            Color(0xFF070D1B)
+                            lerp(waveColors.canvasBackgroundTop, Color(0xFF060E1F), 0.62f),
+                            lerp(waveColors.canvasBackgroundBottom, Color(0xFF0E1E3C), 0.52f),
+                            Color(0xFF0A162D),
+                            Color(0xFF040914)
                         )
                     } else {
                         listOf(
-                            lerp(waveColors.canvasBackgroundTop, Color(0xFFEAF1FA), 0.55f),
-                            lerp(waveColors.canvasBackgroundBottom, Color(0xFFF6F9FD), 0.50f),
-                            Color(0xFFE6EEF8)
+                            lerp(waveColors.canvasBackgroundTop, Color(0xFFE3EEF9), 0.52f),
+                            lerp(waveColors.canvasBackgroundBottom, Color(0xFFF4F9FF), 0.56f),
+                            Color(0xFFEBF3FC),
+                            Color(0xFFDCE9F7)
                         )
                     }
                 )
@@ -1052,14 +1064,21 @@ fun Sculpted3DTimelineView(
                 )
             }
 
-            // 5. Rounded Translucent `此刻 HH:mm` Vertical Frosted-Glass Blade
+            // 5. Subtle glowing cyan cross-seam on ribbon marking the flowing `此刻` anchor (living orb bounces in Layer B!)
             scene.nowBlade?.let { blade ->
-                drawNowGlassBlade3D(
-                    blade = blade,
-                    isDark = isDark,
-                    waveColors = waveColors,
-                    textLayout = nowBladeTextLayout,
-                    scratchPath = scratchPath1
+                drawLine(
+                    color = waveColors.nowBeaconColor.copy(alpha = if (isDark) 0.24f else 0.16f),
+                    start = Offset(blade.seamLeft.x, blade.seamLeft.y),
+                    end = Offset(blade.seamRight.x, blade.seamRight.y),
+                    strokeWidth = 7.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = waveColors.nowBeaconColor.copy(alpha = 0.65f),
+                    start = Offset(blade.seamLeft.x, blade.seamLeft.y),
+                    end = Offset(blade.seamRight.x, blade.seamRight.y),
+                    strokeWidth = 1.6.dp.toPx(),
+                    cap = StrokeCap.Round
                 )
             }
 
@@ -1078,27 +1097,20 @@ fun Sculpted3DTimelineView(
             }
         }
 
-        // LAYER B: Lightweight Dynamic Kinetic Overlay Canvas (ONLY pulses/glows in viewport!)
+        // LAYER B: Lightweight Dynamic Kinetic Overlay Canvas
+        // - Living bouncing `此刻` light-orb flowing smoothly in real time + 3D perspective ground-impact ripples & sparks!
+        // - Urgent beacon radar rings & flowing progress pearls along cylindrical 3D arches!
         Canvas(modifier = Modifier.fillMaxSize()) {
             val pulse = pulseProgressState.value
             val flow = flowPhaseState.value
+            val bouncePhase = bouncePhaseState.value
             // Read camera/morph/gyro/arch tick states so overlay stays locked to Layer A
             @Suppress("UNUSED_VARIABLE")
             val syncTick = scrollWorldY.value + dragYawDeg.value + morphAnim.value + zoomScale +
                 gyroYawDegState.floatValue + gyroPitchDegState.floatValue + (archAnimFrameNs.longValue and 0xFFL)
             val scene = stageRef.lastScene ?: return@Canvas
-
-            // Gentle breathing cyan light-seam on `此刻` glass blade
-            scene.nowBlade?.let { blade ->
-                val glowAlpha = 0.24f + 0.26f * sin(PI * pulse).toFloat()
-                drawLine(
-                    color = waveColors.nowBeaconColor.copy(alpha = glowAlpha),
-                    start = Offset(blade.seamLeft.x, blade.seamLeft.y),
-                    end = Offset(blade.seamRight.x, blade.seamRight.y),
-                    strokeWidth = 8.dp.toPx(),
-                    cap = StrokeCap.Round
-                )
-            }
+            val cam = scene.camera
+            val curMorph = if (pendingStyleSwitch) 0f else morphAnim.value
 
             // Urgent beacon subtle radar ring pulse
             scene.beacons.forEach { b ->
@@ -1116,7 +1128,7 @@ fun Sculpted3DTimelineView(
                 }
             }
 
-            // Moving luminous pearl along in-progress elevated 3D arches (respects liftProgress!)
+            // Moving luminous pearl along in-progress cylindrical 3D arches (respects liftProgress!)
             scene.elevatedArches.forEach { arch ->
                 val lift = archLiftTracker.easedLift(arch.arc.taskId)
                 val curve = if (arch.centerCurve.size >= 2) arch.centerCurve else arch.outerCurve
@@ -1127,9 +1139,40 @@ fun Sculpted3DTimelineView(
                     val px = basePt.x + (pt.x - basePt.x) * lift
                     val py = basePt.y + (pt.y - basePt.y) * lift
                     val catColor = Color(arch.arc.categoryColorHex)
-                    drawCircle(color = catColor.copy(alpha = 0.46f * lift), radius = 6.dp.toPx(), center = Offset(px, py))
-                    drawCircle(color = Color.White.copy(alpha = 0.94f * lift), radius = 2.3.dp.toPx(), center = Offset(px, py))
+                    drawCircle(color = catColor.copy(alpha = 0.48f * lift), radius = 6.2.dp.toPx(), center = Offset(px, py))
+                    drawCircle(color = Color.White.copy(alpha = 0.96f * lift), radius = 2.4.dp.toPx(), center = Offset(px, py))
                 }
+            }
+
+            // LIVING BOUNCING `此刻` (NOW) LIGHT-ORB: continuously glides with real-time flowing clock + gravity hop
+            // + elastic squash-and-stretch + 3D perspective ground-impact ripples, caustic flash & starlight sparks!
+            val liveNowMs = System.currentTimeMillis()
+            val liveNowWorldY = TimelineNavigationEngine.interpolatePosAtTimestamp(
+                timestampMillis = liveNowMs,
+                anchors = scene.dateAnchors,
+                fallbackPosPx = scene.world.nowWorldY
+            )
+            val visSpan = (size.height / densityPx.coerceAtLeast(0.75f)) / 0.48f
+            if (abs(liveNowWorldY - cam.scrollWorldY) <= visSpan * 0.62f) {
+                val liveNowWorldX = Sculpted3DEngine.evalRibbonWorldX(
+                    worldY = liveNowWorldY,
+                    columnWorldYs = scene.world.columnWorldYs,
+                    halfWaveWorldDp = scene.world.halfWaveWorldDp,
+                    fromStyle = effectiveFromStyle,
+                    toStyle = effectiveToStyle,
+                    morphProgress = curMorph
+                )
+                val bounce = TimelineNavigationEngine.computeBouncingNowOrbPhysics(bouncePhase)
+                drawBouncingNowOrb3D(
+                    nowWorldX = liveNowWorldX,
+                    nowWorldY = liveNowWorldY,
+                    camera = cam,
+                    bounce = bounce,
+                    isDark = isDark,
+                    waveColors = waveColors,
+                    textLayout = nowBladeTextLayout,
+                    scratchPath = scratchPath2
+                )
             }
         }
 
@@ -1496,40 +1539,58 @@ private fun DrawScope.drawDayTerrace3D(
 ) {
     val cornerRadiusPx = 18.dp.toPx() * terrace.topFL.scale.coerceIn(0.8f, 1.15f)
 
-    // 1. 3-pass feathered ambient drop shadow so frosted glass terraces FLOAT effortlessly above backdrop!
-    val sBase = if (isDark) Color(0xFF020714) else Color(0xFF0F172A)
+    // 1. Radiant under-slab levitation glow (Today deck emits a subtle atmospheric sky-cyan underlight!)
+    if (terrace.isToday) {
+        drawPath(
+            path = fillExpandedRoundedQuadPath(
+                scratchPath, terrace.shadowBL, terrace.shadowBR, terrace.shadowFR, terrace.shadowFL,
+                expandPx = 22.dp.toPx(), maxCornerPx = cornerRadiusPx + 8.dp.toPx()
+            ),
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    waveColors.waveBaseStart.copy(alpha = if (isDark) 0.16f else 0.10f),
+                    waveColors.waveBaseEnd.copy(alpha = if (isDark) 0.10f else 0.06f)
+                ),
+                startY = min(terrace.shadowBL.y, terrace.shadowBR.y),
+                endY = maxOf(terrace.shadowFL.y, terrace.shadowFR.y)
+            )
+        )
+    }
+
+    // 1b. 3-pass feathered ambient drop shadow so frosted glass terraces FLOAT effortlessly above backdrop!
+    val sBase = if (isDark) Color(0xFF010510) else Color(0xFF0F172A)
     drawPath(
         path = fillExpandedRoundedQuadPath(
             scratchPath, terrace.shadowBL, terrace.shadowBR, terrace.shadowFR, terrace.shadowFL,
-            expandPx = 11.dp.toPx(), maxCornerPx = cornerRadiusPx
+            expandPx = 12.dp.toPx(), maxCornerPx = cornerRadiusPx
         ),
-        color = sBase.copy(alpha = if (isDark) 0.14f else 0.035f)
+        color = sBase.copy(alpha = if (isDark) 0.16f else 0.035f)
     )
     drawPath(
         path = fillExpandedRoundedQuadPath(
             scratchPath, terrace.shadowBL, terrace.shadowBR, terrace.shadowFR, terrace.shadowFL,
-            expandPx = 5.dp.toPx(), maxCornerPx = cornerRadiusPx
+            expandPx = 5.5.dp.toPx(), maxCornerPx = cornerRadiusPx
         ),
-        color = sBase.copy(alpha = if (isDark) 0.22f else 0.06f)
+        color = sBase.copy(alpha = if (isDark) 0.24f else 0.065f)
     )
     drawPath(
         path = fillExpandedRoundedQuadPath(
             scratchPath, terrace.shadowBL, terrace.shadowBR, terrace.shadowFR, terrace.shadowFL,
             expandPx = 0.5.dp.toPx(), maxCornerPx = cornerRadiusPx
         ),
-        color = sBase.copy(alpha = if (isDark) 0.28f else 0.085f)
+        color = sBase.copy(alpha = if (isDark) 0.30f else 0.09f)
     )
 
-    // 2. Translucent refractive front glass bevel thickness (airy polished glass edge, NEVER flat dark gray!)
+    // 2. Translucent refractive front glass bevel thickness (multi-stop polished architectural crystal edge!)
     val frontWallTop = if (isDark) {
-        lerp(Color(0xFF28436B), waveColors.waveBaseStart, if (terrace.isToday) 0.34f else 0.16f).copy(alpha = 0.56f)
+        lerp(Color(0xFF335588), waveColors.waveBaseStart, if (terrace.isToday) 0.42f else 0.22f).copy(alpha = 0.62f)
     } else {
-        lerp(Color(0xFFE4F0FC), waveColors.waveBaseStart, if (terrace.isToday) 0.18f else 0.08f).copy(alpha = 0.80f)
+        lerp(Color(0xFFE0EEFD), waveColors.waveBaseStart, if (terrace.isToday) 0.22f else 0.10f).copy(alpha = 0.84f)
     }
     val frontWallBot = if (isDark) {
-        Color(0xFF0D1B35).copy(alpha = 0.64f)
+        Color(0xFF0B1830).copy(alpha = 0.72f)
     } else {
-        Color(0xFFCBDDF1).copy(alpha = 0.72f)
+        Color(0xFFC3D7EF).copy(alpha = 0.76f)
     }
     drawPath(
         path = fillRoundedQuadPath(
@@ -1546,19 +1607,19 @@ private fun DrawScope.drawDayTerrace3D(
             endY = maxOf(terrace.botFL.y, terrace.botFR.y)
         )
     )
-    // Subtle refractive catch-light along bottom glass lip
+    // Crisp refractive catch-light along bottom glass lip
     drawLine(
-        color = if (isDark) waveColors.waveBaseStart.copy(alpha = if (terrace.isToday) 0.34f else 0.18f)
-        else Color.White.copy(alpha = 0.76f),
-        start = Offset(terrace.botFL.x + 8.dp.toPx(), terrace.botFL.y),
-        end = Offset(terrace.botFR.x - 8.dp.toPx(), terrace.botFR.y),
-        strokeWidth = 0.9.dp.toPx(),
+        color = if (isDark) waveColors.waveBaseStart.copy(alpha = if (terrace.isToday) 0.46f else 0.22f)
+        else Color.White.copy(alpha = 0.84f),
+        start = Offset(terrace.botFL.x + 10.dp.toPx(), terrace.botFL.y),
+        end = Offset(terrace.botFR.x - 10.dp.toPx(), terrace.botFR.y),
+        strokeWidth = 1.05.dp.toPx(),
         cap = StrokeCap.Round
     )
 
     // 3. Adaptive extruded translucent glass side wall matching live camera yaw peek
-    val sideWallTop = if (isDark) Color(0xFF1D3354).copy(alpha = 0.52f) else Color(0xFFD7E7F8).copy(alpha = 0.74f)
-    val sideWallBot = if (isDark) Color(0xFF0A162B).copy(alpha = 0.62f) else Color(0xFFC2D7EE).copy(alpha = 0.68f)
+    val sideWallTop = if (isDark) Color(0xFF233E68).copy(alpha = 0.56f) else Color(0xFFD2E4F8).copy(alpha = 0.78f)
+    val sideWallBot = if (isDark) Color(0xFF091429).copy(alpha = 0.66f) else Color(0xFFBDD3EC).copy(alpha = 0.72f)
     if (showLeftSideWall) {
         drawPath(
             path = fillQuadPath(scratchPath, terrace.topBL, terrace.topFL, terrace.botFL, terrace.botBL),
@@ -1579,21 +1640,21 @@ private fun DrawScope.drawDayTerrace3D(
         )
     }
 
-    // 4. Airy chamfered frosted-glass top deck (luminous sapphire mist / ice porcelain, blends seamlessly with sky!)
+    // 4. Sculpted architectural frosted-glass top deck with subtle diagonal skylight reflection wash
     val topStart = if (isDark) {
-        lerp(Color(0xFF2B466E), waveColors.waveBaseStart, if (terrace.isToday) 0.24f else 0.10f).copy(alpha = if (terrace.isToday) 0.58f else 0.48f)
+        lerp(Color(0xFF2E4D7B), waveColors.waveBaseStart, if (terrace.isToday) 0.28f else 0.12f).copy(alpha = if (terrace.isToday) 0.64f else 0.50f)
     } else {
-        lerp(Color(0xFFFFFFFF), waveColors.waveBaseStart, if (terrace.isToday) 0.08f else 0.03f).copy(alpha = if (terrace.isToday) 0.86f else 0.78f)
+        lerp(Color(0xFFFFFFFF), waveColors.waveBaseStart, if (terrace.isToday) 0.10f else 0.04f).copy(alpha = if (terrace.isToday) 0.90f else 0.80f)
     }
     val topMid = if (isDark) {
-        Color(0xFF162744).copy(alpha = if (terrace.isToday) 0.48f else 0.40f)
+        Color(0xFF152645).copy(alpha = if (terrace.isToday) 0.52f else 0.42f)
     } else {
-        Color(0xFFF1F7FE).copy(alpha = 0.72f)
+        Color(0xFFF3F8FF).copy(alpha = 0.76f)
     }
     val topEnd = if (isDark) {
-        lerp(Color(0xFF111F39), waveColors.waveBaseEnd, if (terrace.isToday) 0.14f else 0.06f).copy(alpha = 0.54f)
+        lerp(Color(0xFF101E38), waveColors.waveBaseEnd, if (terrace.isToday) 0.18f else 0.08f).copy(alpha = 0.58f)
     } else {
-        Color(0xFFE4EFFB).copy(alpha = 0.78f)
+        Color(0xFFE1EEFC).copy(alpha = 0.82f)
     }
     val topPath = fillRoundedQuadPath(
         scratchPath,
@@ -1612,41 +1673,91 @@ private fun DrawScope.drawDayTerrace3D(
         )
     )
 
+    // 4b. Delicate etched perspective architectural contour grid lines engraved onto the glass sanctuary floor!
+    if (terrace.gridLines.isNotEmpty()) {
+        val gridCol = if (isDark) Color(0xFF93C5FD).copy(alpha = if (terrace.isToday) 0.11f else 0.07f)
+        else Color(0xFF3B82F6).copy(alpha = if (terrace.isToday) 0.10f else 0.065f)
+        val strokeW = 0.75.dp.toPx()
+        terrace.gridLines.forEach { (pA, pB) ->
+            drawLine(
+                brush = Brush.linearGradient(
+                    colors = listOf(Color.Transparent, gridCol, gridCol, Color.Transparent),
+                    start = Offset(pA.x, pA.y),
+                    end = Offset(pB.x, pB.y)
+                ),
+                start = Offset(pA.x, pA.y),
+                end = Offset(pB.x, pB.y),
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+
     // 5. Continuous silky crystal rim bevel stroke around the rounded glass deck
     drawPath(
         path = topPath,
         brush = Brush.linearGradient(
             colors = if (isDark) {
                 listOf(
-                    Color.White.copy(alpha = if (terrace.isToday) 0.34f else 0.20f),
-                    waveColors.waveBaseStart.copy(alpha = if (terrace.isToday) 0.26f else 0.12f),
-                    Color.White.copy(alpha = if (terrace.isToday) 0.28f else 0.14f)
+                    Color.White.copy(alpha = if (terrace.isToday) 0.44f else 0.24f),
+                    waveColors.waveBaseStart.copy(alpha = if (terrace.isToday) 0.34f else 0.14f),
+                    Color.White.copy(alpha = if (terrace.isToday) 0.32f else 0.16f)
                 )
             } else {
                 listOf(
-                    Color.White.copy(alpha = 0.96f),
-                    waveColors.waveBaseStart.copy(alpha = if (terrace.isToday) 0.34f else 0.18f),
-                    Color.White.copy(alpha = 0.88f)
+                    Color.White.copy(alpha = 0.98f),
+                    waveColors.waveBaseStart.copy(alpha = if (terrace.isToday) 0.40f else 0.20f),
+                    Color.White.copy(alpha = 0.92f)
                 )
             },
             start = Offset(terrace.topBL.x, terrace.topBL.y),
             end = Offset(terrace.topFR.x, terrace.topFR.y)
         ),
-        style = Stroke(width = (if (terrace.isToday) 1.4.dp else 1.05.dp).toPx(), join = StrokeJoin.Round)
+        style = Stroke(width = (if (terrace.isToday) 1.5.dp else 1.1.dp).toPx(), join = StrokeJoin.Round)
     )
 
-    // 6. Subtle etched date plate along terrace bevel edge (`11/28 今天`)
+    // 6. Refined frosted glass Date Emblem Pill tucked cleanly in the upper-right terrace corner!
     rotate(
         degrees = terrace.labelAngleDeg,
         pivot = Offset(terrace.labelPos.x, terrace.labelPos.y)
     ) {
+        val padH = 9.dp.toPx()
+        val padV = 4.dp.toPx()
+        val dotExtra = if (terrace.isToday) 8.dp.toPx() else 0f
+        val pillW = labelLayout.size.width + padH * 2f + dotExtra
+        val pillH = labelLayout.size.height + padV * 2f
+        val pillLeft = terrace.labelPos.x - pillW * 0.5f
+        val pillTop = terrace.labelPos.y - pillH * 0.5f
+        val cr = CornerRadius(pillH * 0.5f, pillH * 0.5f)
+        drawRoundRect(
+            color = (if (isDark) Color(0xFF0D1E3B) else Color(0xFFFFFFFF))
+                .copy(alpha = if (terrace.isToday) 0.70f else 0.46f),
+            topLeft = Offset(pillLeft, pillTop),
+            size = Size(pillW, pillH),
+            cornerRadius = cr
+        )
+        drawRoundRect(
+            color = (if (terrace.isToday) waveColors.waveBaseStart else Color.White)
+                .copy(alpha = if (terrace.isToday) 0.42f else 0.22f),
+            topLeft = Offset(pillLeft, pillTop),
+            size = Size(pillW, pillH),
+            cornerRadius = cr,
+            style = Stroke(width = 0.85.dp.toPx())
+        )
+        if (terrace.isToday) {
+            drawCircle(
+                color = waveColors.nowBeaconColor,
+                radius = 2.6.dp.toPx(),
+                center = Offset(pillLeft + padH + 2.dp.toPx(), terrace.labelPos.y)
+            )
+        }
         drawText(
             textLayoutResult = labelLayout,
             topLeft = Offset(
-                terrace.labelPos.x - labelLayout.size.width * 0.5f,
+                pillLeft + padH + dotExtra,
                 terrace.labelPos.y - labelLayout.size.height * 0.5f
             ),
-            alpha = if (terrace.isToday) 0.94f else 0.68f
+            alpha = if (terrace.isToday) 0.96f else 0.76f
         )
     }
 }
@@ -1684,6 +1795,37 @@ private fun DrawScope.drawRecessedRail3D(
             color = catColor.copy(alpha = (if (rail.arc.isCompleted) 0.14f else 0.30f) * focusDimAlpha),
             style = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
+        return
+    }
+
+    if (rail.isBypassDetour) {
+        // 3-way crossing lateral bypass lane ("遇到交叉旁边开路") -> sleek mini 3D cylindrical glass tube!
+        val alpha = (if (rail.arc.isCompleted) 0.32f else if (rail.isFocused) 0.96f else 0.78f) * focusDimAlpha
+        val deepCol = lerp(catColor, if (isDark) Color(0xFF061026) else Color(0xFF1E293B), 0.38f)
+        drawPath(
+            path = scratchPath,
+            color = (if (isDark) Color(0xFF020612) else Color(0xFF0F172A)).copy(alpha = (if (isDark) 0.34f else 0.14f) * alpha),
+            style = Stroke(width = 9.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = scratchPath,
+            color = deepCol.copy(alpha = alpha),
+            style = Stroke(width = 6.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = scratchPath,
+            color = catColor.copy(alpha = alpha),
+            style = Stroke(width = 4.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = scratchPath,
+            color = Color.White.copy(alpha = (if (isDark) 0.68f else 0.88f) * alpha),
+            style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        rail.progressPoint?.let { pt ->
+            drawCircle(color = catColor.copy(alpha = 0.88f * focusDimAlpha), radius = 3.2.dp.toPx(), center = Offset(pt.x, pt.y))
+            drawCircle(color = Color.White.copy(alpha = focusDimAlpha), radius = 1.3.dp.toPx(), center = Offset(pt.x, pt.y))
+        }
         return
     }
 
@@ -1852,6 +1994,11 @@ private fun DrawScope.drawSculptedRibbon3D(
     )
 }
 
+/**
+ * Renders a TRUE 3D CYLINDRICAL GLOSSY CRYSTAL RAINBOW ARCH ("圆柱感") with 5-layer perpendicular
+ * cylindrical volume shading, rainbow ground caustics, sculpted crystal end sockets, and silky
+ * 320ms lift / 230ms dissolve animation!
+ */
 private fun DrawScope.drawFrostedArch3D(
     arch: Arch3D,
     liftProgress: Float,
@@ -1862,232 +2009,405 @@ private fun DrawScope.drawFrostedArch3D(
     scratchPath2: Path,
     buf: Scratch3DBuffers
 ) {
-    val outer = arch.outerCurve
-    val inner = arch.innerCurve
-    val side = arch.sideWallOuter
+    val center = if (arch.centerCurve.size >= 2) arch.centerCurve else arch.outerCurve
     val shadow = arch.shadowCurve
-    val center = if (arch.centerCurve.size == outer.size) arch.centerCurve else outer
     val base = arch.groundBaseCurve
-    val n = min(outer.size, buf.ax.size)
+    val n = min(center.size, buf.ax.size)
     if (n < 2 || liftProgress <= 0.01f) return
 
     val lift = liftProgress.coerceIn(0f, 1f)
     val visAlpha = lift * focusDimAlpha
     val catColor = Color(arch.arc.categoryColorHex)
-    val startTint = lerp(waveColors.startNodeColor, Color(0xFF34D399), 0.35f)
-    val skyTint = lerp(waveColors.waveBaseStart, Color(0xFF38BDF8), 0.38f)
-    val midTint = lerp(catColor, Color(0xFFA78BFA), 0.32f)
+    val startTint = lerp(waveColors.startNodeColor, Color(0xFF10B981), 0.35f)
+    val skyTint = lerp(waveColors.waveBaseStart, Color(0xFF38BDF8), 0.40f)
+    val midTint = lerp(catColor, Color(0xFFA78BFA), 0.28f)
     val endTint = lerp(waveColors.deadlineNodeColor, Color(0xFFFB7185), 0.35f)
 
-    // Fill smoothly lifted Bezier coordinate arrays (lerps gracefully from ground ribbon -> 3D sky arch!)
+    val tubeR = arch.tubeRadiusPx.coerceIn(3.6f * density, 9.0f * density) * (0.72f + 0.28f * lift)
+    val tubeDiam = tubeR * 2f
+
+    // Compute smoothly lifted cylinder centerline (cx, cy) and terrace shadow (dx, dy)
     val hasBase = base.size >= n
     for (i in 0 until n) {
-        val bx = if (hasBase) base[i].x else outer[i].x
-        val by = if (hasBase) base[i].y else outer[i].y
-        buf.ax[i] = bx + (outer[i].x - bx) * lift
-        buf.ay[i] = by + (outer[i].y - by) * lift
-        buf.bx[i] = bx + (inner[i].x - bx) * lift
-        buf.by[i] = by + (inner[i].y - by) * lift
+        val bx = if (hasBase) base[i].x else center[i].x
+        val by = if (hasBase) base[i].y else center[i].y
         buf.cx[i] = bx + (center[i].x - bx) * lift
         buf.cy[i] = by + (center[i].y - by) * lift
         buf.dx[i] = bx + (shadow[i].x - bx) * lift
         buf.dy[i] = by + (shadow[i].y - by) * lift
     }
-    val gradStart = Offset(buf.ax[0], buf.ay[0])
-    val gradEnd = Offset(buf.ax[n - 1], buf.ay[n - 1])
+    val gradStart = Offset(buf.cx[0], buf.cy[0])
+    val gradEnd = Offset(buf.cx[n - 1], buf.cy[n - 1])
 
-    // 1. 2-pass soft feathered curved shadow projected onto terrace surface below the arch
+    // 1. Diffused terrace drop-shadow + delicate tinted rainbow caustic light pool cast onto the glass floor!
     scratchPath1.reset()
     appendSmoothMidpointCurve(scratchPath1, buf.dx, buf.dy, n, moveToFirst = true)
-    val shBase = if (isDark) Color(0xFF020612) else Color(0xFF0F172A)
+    val shBase = if (isDark) Color(0xFF010510) else Color(0xFF0F172A)
     drawPath(
         path = scratchPath1,
-        color = shBase.copy(alpha = (if (isDark) 0.14f else 0.06f) * visAlpha),
-        style = Stroke(width = 18.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        color = shBase.copy(alpha = (if (isDark) 0.16f else 0.06f) * visAlpha),
+        style = Stroke(width = tubeDiam * 1.95f, cap = StrokeCap.Round, join = StrokeJoin.Round)
     )
     drawPath(
         path = scratchPath1,
-        color = shBase.copy(alpha = (if (isDark) 0.24f else 0.10f) * visAlpha),
-        style = Stroke(width = 9.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        color = shBase.copy(alpha = (if (isDark) 0.26f else 0.11f) * visAlpha),
+        style = Stroke(width = tubeDiam * 1.05f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    )
+    // Tinted rainbow caustic shimmer right on the frosted glass floor beneath the arch!
+    val causticAlpha = (if (isDark) 0.18f else 0.11f) * visAlpha
+    drawPath(
+        path = scratchPath1,
+        brush = Brush.linearGradient(
+            colors = listOf(startTint.copy(alpha = causticAlpha), midTint.copy(alpha = causticAlpha), endTint.copy(alpha = causticAlpha)),
+            start = Offset(buf.dx[0], buf.dy[0]),
+            end = Offset(buf.dx[n - 1], buf.dy[n - 1])
+        ),
+        style = Stroke(width = tubeDiam * 0.85f, cap = StrokeCap.Round, join = StrokeJoin.Round)
     )
 
-    // 2. Airy luminous rainbow outer aurora bloom along lifted arch spine (replaces flat cardboard feel!)
+    // 2. Soft airy atmospheric rainbow aura halo surrounding the glossy crystal cylinder
     scratchPath2.reset()
     appendSmoothMidpointCurve(scratchPath2, buf.cx, buf.cy, n, moveToFirst = true)
-    val glowAlpha = (if (arch.isFocused) 0.28f else 0.18f) * (if (isDark) 1f else 0.72f) * visAlpha
+    val auraAlpha = (if (arch.isFocused) 0.30f else 0.20f) * (if (isDark) 1f else 0.72f) * visAlpha
     drawPath(
         path = scratchPath2,
         brush = Brush.linearGradient(
-            colors = listOf(
-                startTint.copy(alpha = glowAlpha),
-                midTint.copy(alpha = glowAlpha * 1.15f),
-                endTint.copy(alpha = glowAlpha)
-            ),
+            colors = listOf(startTint.copy(alpha = auraAlpha), midTint.copy(alpha = auraAlpha * 1.15f), endTint.copy(alpha = auraAlpha)),
             start = gradStart,
             end = gradEnd
         ),
-        style = Stroke(width = (if (arch.isFocused) 20.dp else 15.dp).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        style = Stroke(width = tubeDiam * 2.15f, cap = StrokeCap.Round, join = StrokeJoin.Round)
     )
 
-    // 3. Delicate 3D extruded refractive glass thickness wall (smooth Bezier closed ribbon!)
-    for (i in 0 until n) {
-        val bx = if (hasBase) base[i].x else side[i].x
-        val by = if (hasBase) base[i].y else side[i].y
-        buf.dx[i] = bx + (side[i].x - bx) * lift
-        buf.dy[i] = by + (side[i].y - by) * lift
+    // Helper: fill offset curve displaced perpendicular to the cylinder spine along top-left key light direction
+    // (`lightDir = (-0.60, -0.80)` projected onto local perpendicular normal so highlight ALWAYS stays on the lit side!)
+    fun buildOffsetTubeCurve(offsetPx: Float, outX: FloatArray, outY: FloatArray) {
+        for (i in 0 until n) {
+            val prev = (i - 1).coerceAtLeast(0)
+            val next = (i + 1).coerceAtMost(n - 1)
+            val tx = buf.cx[next] - buf.cx[prev]
+            val ty = buf.cy[next] - buf.cy[prev]
+            val len = hypot(tx, ty).coerceAtLeast(0.001f)
+            var nx = -ty / len
+            var ny = tx / len
+            // Orient normal toward top-left key light `(-0.62, -0.78)`
+            if (nx * -0.62f + ny * -0.78f < 0f) {
+                nx = -nx
+                ny = -ny
+            }
+            outX[i] = buf.cx[i] + nx * offsetPx
+            outY[i] = buf.cy[i] + ny * offsetPx
+        }
     }
-    scratchPath1.reset()
-    appendSmoothMidpointCurve(scratchPath1, buf.ax, buf.ay, n, moveToFirst = true, reversed = false)
-    appendSmoothMidpointCurve(scratchPath1, buf.dx, buf.dy, n, moveToFirst = false, reversed = true)
-    scratchPath1.close()
-    val sideAlpha = (if (isDark) 0.30f else 0.26f) * visAlpha
-    drawPath(
-        path = scratchPath1,
-        brush = Brush.linearGradient(
-            colors = listOf(
-                startTint.copy(alpha = sideAlpha),
-                midTint.copy(alpha = sideAlpha * 1.15f),
-                endTint.copy(alpha = sideAlpha)
-            ),
-            start = gradStart,
-            end = gradEnd
-        )
-    )
 
-    // 4. Translucent frosted-crystal rainbow arch body (outer -> inner smooth Bezier silhouette!)
-    scratchPath1.reset()
-    appendSmoothMidpointCurve(scratchPath1, buf.ax, buf.ay, n, moveToFirst = true, reversed = false)
-    appendSmoothMidpointCurve(scratchPath1, buf.bx, buf.by, n, moveToFirst = false, reversed = true)
-    scratchPath1.close()
-    val glassAlpha = (if (arch.isFocused) 0.72f else 0.58f) * visAlpha
-    drawPath(
-        path = scratchPath1,
-        brush = Brush.linearGradient(
-            colors = listOf(
-                startTint.copy(alpha = glassAlpha),
-                skyTint.copy(alpha = glassAlpha * 0.90f),
-                midTint.copy(alpha = glassAlpha),
-                endTint.copy(alpha = glassAlpha)
-            ),
-            start = gradStart,
-            end = gradEnd
-        )
-    )
-
-    // 5. Pearlescent outer crest specular + subtle inner glass refraction rib
+    // 3a. Deep ambient-occluded shaded underside belly of the 3D cylinder (gives unmistakable round tubular volume!)
+    val shadeTarget = if (isDark) Color(0xFF060E22) else Color(0xFF1E293B)
+    val shadeMix = if (isDark) 0.48f else 0.30f
+    val bellyAlpha = (if (arch.isFocused) 0.96f else 0.88f) * visAlpha
+    buildOffsetTubeCurve(-tubeR * 0.16f, buf.ax, buf.ay)
     scratchPath1.reset()
     appendSmoothMidpointCurve(scratchPath1, buf.ax, buf.ay, n, moveToFirst = true)
     drawPath(
         path = scratchPath1,
-        color = Color.White.copy(alpha = (if (arch.isFocused) 0.90f else 0.72f) * visAlpha),
-        style = Stroke(width = (if (arch.isFocused) 1.8.dp else 1.35.dp).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        brush = Brush.linearGradient(
+            colors = listOf(
+                lerp(startTint, shadeTarget, shadeMix).copy(alpha = bellyAlpha),
+                lerp(skyTint, shadeTarget, shadeMix).copy(alpha = bellyAlpha),
+                lerp(midTint, shadeTarget, shadeMix).copy(alpha = bellyAlpha),
+                lerp(endTint, shadeTarget, shadeMix).copy(alpha = bellyAlpha)
+            ),
+            start = gradStart,
+            end = gradEnd
+        ),
+        style = Stroke(width = tubeDiam * 1.04f, cap = StrokeCap.Round, join = StrokeJoin.Round)
     )
 
-    scratchPath2.reset()
-    appendSmoothMidpointCurve(scratchPath2, buf.bx, buf.by, n, moveToFirst = true)
+    // 3b. Rich luminous crystal rainbow cylinder body (core saturated volume)
+    val coreAlpha = (if (arch.isFocused) 0.94f else 0.84f) * visAlpha
     drawPath(
         path = scratchPath2,
-        color = midTint.copy(alpha = (if (arch.isFocused) 0.68f else 0.44f) * visAlpha),
-        style = Stroke(width = 1.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        brush = Brush.linearGradient(
+            colors = listOf(
+                startTint.copy(alpha = coreAlpha),
+                skyTint.copy(alpha = coreAlpha),
+                midTint.copy(alpha = coreAlpha),
+                endTint.copy(alpha = coreAlpha)
+            ),
+            start = gradStart,
+            end = gradEnd
+        ),
+        style = Stroke(width = tubeDiam * 0.88f, cap = StrokeCap.Round, join = StrokeJoin.Round)
     )
 
-    // 6. Luminous crystal anchor foot rings grounding arch seamlessly onto ribbon endpoints!
-    arch.startFoot?.let { sf ->
-        drawCircle(color = startTint.copy(alpha = 0.42f * visAlpha), radius = 4.8.dp.toPx(), center = Offset(sf.x, sf.y))
-        drawCircle(color = Color.White.copy(alpha = 0.88f * visAlpha), radius = 2.0.dp.toPx(), center = Offset(sf.x, sf.y))
+    // 3c. Upper-lit pearlescent cylinder crown sheen (shifted toward key light)
+    buildOffsetTubeCurve(tubeR * 0.24f, buf.ax, buf.ay)
+    scratchPath1.reset()
+    appendSmoothMidpointCurve(scratchPath1, buf.ax, buf.ay, n, moveToFirst = true)
+    val litAlpha = (if (arch.isFocused) 0.78f else 0.64f) * visAlpha
+    drawPath(
+        path = scratchPath1,
+        brush = Brush.linearGradient(
+            colors = listOf(
+                lerp(startTint, Color.White, 0.48f).copy(alpha = litAlpha),
+                lerp(skyTint, Color.White, 0.56f).copy(alpha = litAlpha),
+                lerp(midTint, Color.White, 0.48f).copy(alpha = litAlpha),
+                lerp(endTint, Color.White, 0.48f).copy(alpha = litAlpha)
+            ),
+            start = gradStart,
+            end = gradEnd
+        ),
+        style = Stroke(width = tubeDiam * 0.48f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    )
+
+    // 3d. Razor-crisp glossy cylindrical specular highlight ridge (optical signature of a 3D polished glass tube!)
+    buildOffsetTubeCurve(tubeR * 0.46f, buf.bx, buf.by)
+    scratchPath1.reset()
+    appendSmoothMidpointCurve(scratchPath1, buf.bx, buf.by, n, moveToFirst = true)
+    drawPath(
+        path = scratchPath1,
+        color = Color.White.copy(alpha = (if (arch.isFocused) 0.94f else 0.82f) * visAlpha),
+        style = Stroke(width = (tubeDiam * 0.17f).coerceAtLeast(1.3.dp.toPx()), cap = StrokeCap.Round, join = StrokeJoin.Round)
+    )
+
+    // 3e. Subtle studio bounce rim-light along the opposite underside edge of the cylinder
+    buildOffsetTubeCurve(-tubeR * 0.64f, buf.bx, buf.by)
+    scratchPath1.reset()
+    appendSmoothMidpointCurve(scratchPath1, buf.bx, buf.by, n, moveToFirst = true)
+    drawPath(
+        path = scratchPath1,
+        color = skyTint.copy(alpha = (if (isDark) 0.44f else 0.36f) * visAlpha),
+        style = Stroke(width = (tubeDiam * 0.09f).coerceAtLeast(0.85.dp.toPx()), cap = StrokeCap.Round, join = StrokeJoin.Round)
+    )
+
+    // 4. 3D Sculpted Crystal Socket Anchors grounding the cylindrical rainbow tube cleanly into the time-river!
+    fun drawSocket(foot: ProjectedPoint3D?, tint: Color) {
+        foot ?: return
+        val r = tubeR * 1.15f
+        drawCircle(color = tint.copy(alpha = 0.34f * visAlpha), radius = r * 1.35f, center = Offset(foot.x, foot.y))
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color.White.copy(alpha = 0.94f * visAlpha), tint.copy(alpha = 0.88f * visAlpha), lerp(tint, shadeTarget, 0.4f).copy(alpha = 0.85f * visAlpha)),
+                center = Offset(foot.x - r * 0.28f, foot.y - r * 0.28f),
+                radius = r * 1.2f
+            ),
+            radius = r * 0.78f,
+            center = Offset(foot.x, foot.y)
+        )
     }
-    arch.endFoot?.let { ef ->
-        drawCircle(color = endTint.copy(alpha = 0.42f * visAlpha), radius = 4.8.dp.toPx(), center = Offset(ef.x, ef.y))
-        drawCircle(color = Color.White.copy(alpha = 0.88f * visAlpha), radius = 2.0.dp.toPx(), center = Offset(ef.x, ef.y))
-    }
+    drawSocket(arch.startFoot, startTint)
+    drawSocket(arch.endFoot, endTint)
 
     arch.progressPoint?.let { pt ->
         val midBase = if (hasBase) base[n / 2] else pt
         val px = midBase.x + (pt.x - midBase.x) * lift
         val py = midBase.y + (pt.y - midBase.y) * lift
-        drawCircle(color = waveColors.nowBeaconColor.copy(alpha = 0.46f * visAlpha), radius = 6.dp.toPx(), center = Offset(px, py))
-        drawCircle(color = Color.White.copy(alpha = visAlpha), radius = 2.4.dp.toPx(), center = Offset(px, py))
+        drawCircle(color = waveColors.nowBeaconColor.copy(alpha = 0.50f * visAlpha), radius = 6.5.dp.toPx(), center = Offset(px, py))
+        drawCircle(color = Color.White.copy(alpha = visAlpha), radius = 2.6.dp.toPx(), center = Offset(px, py))
     }
 }
 
-private fun DrawScope.drawNowGlassBlade3D(
-    blade: NowBlade3D,
+/**
+ * Renders the living, nimble, continuously flowing & bouncing `此刻` (NOW) light-orb on the 3D glass stage:
+ * - True gravity parabola hop + volume-preserving squash-and-stretch
+ * - Dual perspective-projected 3D water/energy ground-impact ripple rings on every touchdown
+ * - Touchdown caustic flash + 6 rising starlight splash droplets
+ * - Crisp upright frosted `此刻 HH:mm` floating capsule docked cleanly to the open side (NEVER stabbed by stems!)
+ */
+private fun DrawScope.drawBouncingNowOrb3D(
+    nowWorldX: Float,
+    nowWorldY: Float,
+    camera: Camera3DConfig,
+    bounce: com.waveline.timeline.domain.layout.NowOrbBounceState,
     isDark: Boolean,
     waveColors: WaveLineExtraColors,
     textLayout: TextLayoutResult,
     scratchPath: Path
 ) {
-    // 1. Multi-layer luminous cyan light-seam where crystal blade slices the liquid time-ribbon
-    drawLine(
-        color = waveColors.nowBeaconColor.copy(alpha = if (isDark) 0.24f else 0.16f),
-        start = Offset(blade.bottomLeft.x, blade.bottomLeft.y),
-        end = Offset(blade.bottomRight.x, blade.bottomRight.y),
-        strokeWidth = 13.dp.toPx(),
-        cap = StrokeCap.Round
-    )
-    drawLine(
-        color = waveColors.nowBeaconColor.copy(alpha = 0.86f),
-        start = Offset(blade.seamLeft.x, blade.seamLeft.y),
-        end = Offset(blade.seamRight.x, blade.seamRight.y),
-        strokeWidth = 3.0.dp.toPx(),
-        cap = StrokeCap.Round
-    )
-    drawLine(
-        color = Color.White.copy(alpha = 0.88f),
-        start = Offset(blade.seamLeft.x, blade.seamLeft.y),
-        end = Offset(blade.seamRight.x, blade.seamRight.y),
-        strokeWidth = 1.1.dp.toPx(),
-        cap = StrokeCap.Round
+    val baseZ = Sculpted3DEngine.RIBBON_TOP_Z_DP + 0.4f
+    val maxBounceHeightDp = 28f
+    val orbZ = baseZ + 4.5f + maxBounceHeightDp * bounce.heightNorm
+
+    val pGround = Sculpted3DEngine.project(nowWorldX, nowWorldY, baseZ, camera)
+    val pOrb = Sculpted3DEngine.project(nowWorldX, nowWorldY, orbZ, camera)
+    val scale = pOrb.scale
+    val cyan = if (isDark) waveColors.nowBeaconColor else lerp(waveColors.nowBeaconColor, Color(0xFF0284C7), 0.38f)
+    val aquaLight = if (isDark) lerp(cyan, Color(0xFFCCFBF1), 0.48f) else lerp(cyan, Color(0xFF38BDF8), 0.32f)
+
+    // 1. Dynamic ground contact shadow (darkens & tightens on impact, softens & shrinks at apex!)
+    val shScale = (1.12f - 0.36f * bounce.heightNorm).coerceIn(0.68f, 1.15f)
+    val shRx = 11.dp.toPx() * scale * shScale
+    val shRy = shRx * 0.44f
+    val shAlpha = (0.48f - 0.26f * bounce.heightNorm).coerceIn(0.18f, 0.50f) * (if (isDark) 1f else 0.45f)
+    drawOval(
+        color = (if (isDark) Color(0xFF020714) else Color(0xFF0F172A)).copy(alpha = shAlpha),
+        topLeft = Offset(pGround.x - shRx, pGround.y - shRy),
+        size = Size(shRx * 2f, shRy * 2f)
     )
 
-    // 2. Smoothly rounded frosted ice-crystal vertical glass blade body
-    fillRoundedQuadPath(
-        scratchPath,
-        blade.bottomLeft.x, blade.bottomLeft.y,
-        blade.bottomRight.x, blade.bottomRight.y,
-        blade.topRight.x, blade.topRight.y,
-        blade.topLeft.x, blade.topLeft.y,
-        maxCornerPx = 11.dp.toPx()
-    )
-    drawPath(
-        path = scratchPath,
-        brush = Brush.verticalGradient(
-            colors = if (isDark) {
-                listOf(
-                    Color(0x9CE0F2FE),
-                    waveColors.nowBeaconColor.copy(alpha = 0.34f),
-                    waveColors.nowBeaconColor.copy(alpha = 0.16f)
-                )
-            } else {
-                listOf(
-                    Color(0xDEFFFFFF),
-                    waveColors.nowBeaconColor.copy(alpha = 0.22f),
-                    waveColors.nowBeaconColor.copy(alpha = 0.10f)
-                )
-            },
-            startY = min(blade.topLeft.y, blade.topRight.y),
-            endY = maxOf(blade.bottomLeft.y, blade.bottomRight.y)
-        )
-    )
-    drawPath(
-        path = scratchPath,
-        color = Color.White.copy(alpha = if (isDark) 0.58f else 0.90f),
-        style = Stroke(width = 1.15.dp.toPx(), join = StrokeJoin.Round)
-    )
-
-    // 3. Crisp `此刻 HH:mm` typography tilted cleanly along blade top edge
-    rotate(
-        degrees = blade.bladeAngleDeg.coerceIn(-22f, 22f),
-        pivot = Offset(blade.centerAnchor.x, blade.centerAnchor.y)
-    ) {
-        drawText(
-            textLayoutResult = textLayout,
-            topLeft = Offset(
-                blade.centerAnchor.x - textLayout.size.width * 0.5f,
-                blade.centerAnchor.y - textLayout.size.height * 0.5f
-            )
+    // 2. Touchdown caustic flash blooming across the glass time-river & floor right on ground impact!
+    if (bounce.impactFlashAlpha > 0.02f) {
+        val flashR = (16f + 16f * (1f - bounce.impactFlashAlpha)) * density * scale
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.72f * bounce.impactFlashAlpha),
+                    cyan.copy(alpha = 0.52f * bounce.impactFlashAlpha),
+                    Color.Transparent
+                ),
+                center = Offset(pGround.x, pGround.y),
+                radius = flashR
+            ),
+            radius = flashR,
+            center = Offset(pGround.x, pGround.y)
         )
     }
+
+    // 3. Dual true 3D perspective-projected ground-impact ripple rings radiating flat across the glass deck!
+    fun drawPerspectiveRipple(progress: Float, alpha: Float, strokeDp: Float, color: Color) {
+        if (alpha <= 0.015f) return
+        val radDp = 6f + 38f * progress
+        val segs = 24
+        scratchPath.reset()
+        for (i in 0..segs) {
+            val ang = (2.0 * PI * i / segs)
+            val wx = nowWorldX + radDp * cos(ang).toFloat()
+            val wy = nowWorldY + radDp * sin(ang).toFloat()
+            val pt = Sculpted3DEngine.project(wx, wy, baseZ, camera)
+            if (i == 0) scratchPath.moveTo(pt.x, pt.y) else scratchPath.lineTo(pt.x, pt.y)
+        }
+        scratchPath.close()
+        drawPath(
+            path = scratchPath,
+            color = color.copy(alpha = alpha),
+            style = Stroke(width = strokeDp * density * scale)
+        )
+    }
+    drawPerspectiveRipple(bounce.ripple1Progress, bounce.ripple1Alpha, 2.0f, cyan)
+    drawPerspectiveRipple(bounce.ripple2Progress, bounce.ripple2Alpha, 1.3f, aquaLight)
+
+    // 4. 6 tiny luminous starlight splash droplets hopping outward from the touchdown spot!
+    if (bounce.splashAlpha > 0.02f) {
+        val sp = bounce.splashProgress
+        val arcZ = 4f * sp * (1f - sp) * 14f
+        val radOut = 5f + 22f * sp
+        for (k in 0 until 6) {
+            val ang = k * (PI / 3.0) + 0.35
+            val sx = nowWorldX + radOut * cos(ang).toFloat()
+            val sy = nowWorldY + radOut * sin(ang).toFloat()
+            val pSpark = Sculpted3DEngine.project(sx, sy, baseZ + arcZ, camera)
+            val rSpark = (2.4f - 1.3f * sp).coerceAtLeast(0.8f) * density * pSpark.scale
+            drawCircle(color = cyan.copy(alpha = 0.55f * bounce.splashAlpha), radius = rSpark * 1.9f, center = Offset(pSpark.x, pSpark.y))
+            drawCircle(color = Color.White.copy(alpha = 0.95f * bounce.splashAlpha), radius = rSpark, center = Offset(pSpark.x, pSpark.y))
+        }
+    }
+
+    // 5. Soft vertical airy energy trail connecting the hopping orb to its ground contact point
+    if (bounce.heightNorm > 0.06f) {
+        drawLine(
+            brush = Brush.verticalGradient(
+                colors = listOf(aquaLight.copy(alpha = 0.42f), cyan.copy(alpha = 0.14f), Color.Transparent),
+                startY = pOrb.y,
+                endY = pGround.y
+            ),
+            start = Offset(pOrb.x, pOrb.y),
+            end = Offset(pGround.x, pGround.y),
+            strokeWidth = 4.2.dp.toPx() * scale,
+            cap = StrokeCap.Round
+        )
+    }
+
+    // 6. Living 3D Squash-and-Stretch Glossy Crystal Orb!
+    val baseR = 9.2.dp.toPx() * scale
+    val rx = baseR * bounce.scaleX
+    val ry = baseR * bounce.scaleY
+    // Ambient neon-cyan halo
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(cyan.copy(alpha = if (isDark) 0.52f else 0.34f), Color.Transparent),
+            center = Offset(pOrb.x, pOrb.y),
+            radius = baseR * 2.55f
+        ),
+        radius = baseR * 2.55f,
+        center = Offset(pOrb.x, pOrb.y)
+    )
+    // Glossy 3D squashed/stretched liquid crystal droplet body
+    drawOval(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                Color.White,
+                aquaLight,
+                cyan,
+                lerp(cyan, Color(0xFF0C4A6E), 0.58f)
+            ),
+            center = Offset(pOrb.x - rx * 0.32f, pOrb.y - ry * 0.34f),
+            radius = maxOf(rx, ry) * 1.55f
+        ),
+        topLeft = Offset(pOrb.x - rx, pOrb.y - ry),
+        size = Size(rx * 2f, ry * 2f)
+    )
+    // Crisp specular jewel catch-light dot
+    drawCircle(
+        color = Color.White.copy(alpha = 0.92f),
+        radius = baseR * 0.28f,
+        center = Offset(pOrb.x - rx * 0.30f, pOrb.y - ry * 0.32f)
+    )
+
+    // 7. Sleek Upright Frosted `此刻 HH:mm` Floating Pill (docked cleanly to open side, NEVER stabbed by stems!)
+    val padH = 9.dp.toPx()
+    val padV = 4.5.dp.toPx()
+    val dotSpace = 10.dp.toPx()
+    val pillW = textLayout.size.width + padH * 2f + dotSpace
+    val pillH = textLayout.size.height + padV * 2f
+    val placeRight = pGround.x < size.width * 0.55f
+    val rawLeft = if (placeRight) pGround.x + 22.dp.toPx() * scale else pGround.x - 22.dp.toPx() * scale - pillW
+    val pillLeft = rawLeft.coerceIn(12.dp.toPx(), (size.width - 36.dp.toPx() - pillW).coerceAtLeast(12.dp.toPx()))
+    val pillTop = (pGround.y - pillH * 0.5f - 6.dp.toPx() * bounce.heightNorm).coerceIn(16.dp.toPx(), size.height - pillH - 16.dp.toPx())
+    val cr = CornerRadius(pillH * 0.5f, pillH * 0.5f)
+
+    // Soft floating shadow behind capsule
+    drawRoundRect(
+        color = (if (isDark) Color(0x55010510) else Color(0x1E0F172A)),
+        topLeft = Offset(pillLeft, pillTop + 2.5.dp.toPx()),
+        size = Size(pillW, pillH),
+        cornerRadius = cr
+    )
+    // Frosted translucent glass capsule body
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colors = if (isDark) {
+                listOf(Color(0xE0132A4E), Color(0xD80A1934))
+            } else {
+                listOf(Color(0xF5FFFFFF), Color(0xECEBF5FF))
+            },
+            startY = pillTop,
+            endY = pillTop + pillH
+        ),
+        topLeft = Offset(pillLeft, pillTop),
+        size = Size(pillW, pillH),
+        cornerRadius = cr
+    )
+    drawRoundRect(
+        color = cyan.copy(alpha = if (isDark) 0.72f else 0.58f),
+        topLeft = Offset(pillLeft, pillTop),
+        size = Size(pillW, pillH),
+        cornerRadius = cr,
+        style = Stroke(width = 1.1.dp.toPx())
+    )
+    // Live pulsing dot inside capsule
+    drawCircle(
+        color = cyan.copy(alpha = 0.35f + 0.45f * bounce.impactFlashAlpha),
+        radius = 4.6.dp.toPx(),
+        center = Offset(pillLeft + padH + 2.5.dp.toPx(), pillTop + pillH * 0.5f)
+    )
+    drawCircle(
+        color = cyan,
+        radius = 2.6.dp.toPx(),
+        center = Offset(pillLeft + padH + 2.5.dp.toPx(), pillTop + pillH * 0.5f)
+    )
+    drawText(
+        textLayoutResult = textLayout,
+        topLeft = Offset(pillLeft + padH + dotSpace, pillTop + (pillH - textLayout.size.height) * 0.5f)
+    )
 }
 
 private fun DrawScope.drawFloatingBeacon3D(
@@ -2297,27 +2617,36 @@ private fun FocalLevitationPebbleCard3D(
         UrgencyCalculator.formatCountdown(lead.timestampMillis, nowMillis, lead.nodeType, task.isCompleted)
     }
 
-    val surfaceFill = if (isDark) {
-        lerp(Color(0xFF1A253A), catColor, if (isFocused) 0.14f else 0.06f).copy(alpha = 0.94f)
+    val surfaceTop = if (isDark) {
+        lerp(Color(0xFF1F3252), catColor, if (isFocused) 0.18f else 0.08f).copy(alpha = 0.88f)
     } else {
-        lerp(Color(0xFFFFFFFF), catColor, if (isFocused) 0.08f else 0.03f).copy(alpha = 0.96f)
+        lerp(Color(0xFFFFFFFF), catColor, if (isFocused) 0.08f else 0.03f).copy(alpha = 0.94f)
     }
-    val borderColor = if (isFocused) {
-        catColor.copy(alpha = 0.85f)
-    } else if (isDark) {
-        Color.White.copy(alpha = 0.18f)
+    val surfaceBot = if (isDark) {
+        lerp(Color(0xFF111D33), catColor, if (isFocused) 0.10f else 0.04f).copy(alpha = 0.92f)
     } else {
-        waveColors.cardBorder.copy(alpha = 0.88f)
+        lerp(Color(0xFFF1F6FD), catColor, if (isFocused) 0.06f else 0.02f).copy(alpha = 0.95f)
     }
+    val borderBrush = Brush.verticalGradient(
+        colors = if (isFocused) {
+            listOf(catColor.copy(alpha = 0.95f), catColor.copy(alpha = 0.45f))
+        } else if (isDark) {
+            listOf(Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.09f))
+        } else {
+            listOf(Color.White.copy(alpha = 0.98f), waveColors.cardBorder.copy(alpha = 0.72f))
+        }
+    )
 
     Surface(
         shape = RoundedCornerShape(24.dp),
-        color = surfaceFill,
-        border = BorderStroke(if (isFocused) 1.4.dp else 1.dp, borderColor),
-        shadowElevation = 14.dp,
+        color = Color.Transparent,
+        border = BorderStroke(if (isFocused) 1.4.dp else 1.dp, borderBrush),
+        shadowElevation = 16.dp,
         modifier = Modifier
             .fillMaxWidth()
             .widthIn(max = 336.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Brush.verticalGradient(listOf(surfaceTop, surfaceBot)))
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

@@ -55,6 +55,33 @@ data class DockedFocalBloom(
 )
 
 /**
+ * Pure Kotlin squash-and-stretch gravity physics + ground-impact ripple state for the living
+ * bouncing `此刻` (NOW) light-orb!
+ */
+data class NowOrbBounceState(
+    /** Normalized bounce altitude above the ribbon/ground in [0f, 1f] (0f = touching ground, 1f = apex). */
+    val heightNorm: Float,
+    /** Horizontal squash-and-stretch scale factor (>1f squashed wide on impact, <1f stretched slim on launch). */
+    val scaleX: Float,
+    /** Vertical squash-and-stretch scale factor (<1f squashed flat on impact, >1f stretched tall on launch). */
+    val scaleY: Float,
+    /** Primary expanding ground-impact shockwave ripple progress in [0f, 1f]. */
+    val ripple1Progress: Float,
+    /** Primary ripple opacity in [0f, 1f]. */
+    val ripple1Alpha: Float,
+    /** Delayed secondary ground-impact ripple progress in [0f, 1f]. */
+    val ripple2Progress: Float,
+    /** Secondary ripple opacity in [0f, 1f]. */
+    val ripple2Alpha: Float,
+    /** Bright caustic flash alpha right at ground touchdown in [0f, 1f]. */
+    val impactFlashAlpha: Float,
+    /** Splash spark burst progress after touchdown in [0f, 1f] (0f = impact burst start, 1f = dissolved). */
+    val splashProgress: Float,
+    /** Splash spark visibility alpha in [0f, 1f]. */
+    val splashAlpha: Float
+)
+
+/**
  * Pure Kotlin navigation, dynamic scroll-date interpolation, one-hand column stepping,
  * off-screen paired-endpoint tracking, and view-layer focus promotion utilities.
  */
@@ -256,6 +283,98 @@ object TimelineNavigationEngine {
     ): Long {
         val ts = interpolateTimestampAtPos(focalPosPx, anchors, fallbackMillis)
         return Instant.ofEpochMilli(ts).atZone(zoneId).toLocalDate().toEpochDay()
+    }
+
+    /**
+     * Inverse of [interpolateTimestampAtPos]: maps a live real-time [timestampMillis] continuously
+     * onto timeline position space (`worldY` in 3D, `yPx`/`xPx` in 2D) so the living `此刻` orb
+     * glides forward smoothly every second without rebuilding layout geometry!
+     */
+    fun interpolatePosAtTimestamp(
+        timestampMillis: Long,
+        anchors: List<TimelineDateAnchor>,
+        fallbackPosPx: Float
+    ): Float {
+        if (anchors.isEmpty()) return fallbackPosPx
+        if (anchors.size == 1) return anchors[0].posPx
+        if (timestampMillis <= anchors.first().timestampMillis) return anchors.first().posPx
+        if (timestampMillis >= anchors.last().timestampMillis) return anchors.last().posPx
+
+        var lo = 0
+        var hi = anchors.lastIndex
+        while (lo + 1 < hi) {
+            val mid = (lo + hi) ushr 1
+            if (anchors[mid].timestampMillis <= timestampMillis) lo = mid else hi = mid
+        }
+        val a0 = anchors[lo]
+        val a1 = anchors[hi]
+        val dt = (a1.timestampMillis - a0.timestampMillis).coerceAtLeast(1L)
+        val frac = ((timestampMillis - a0.timestampMillis).toDouble() / dt.toDouble()).toFloat().coerceIn(0f, 1f)
+        return a0.posPx + (a1.posPx - a0.posPx) * frac
+    }
+
+    /**
+     * Computes nimble, playful gravity-parabola bounce + squash-and-stretch + ground-impact ripples &
+     * splash sparks from normalized [cyclePhase] in `[0f, 1f)`.
+     * - `[0.00, 0.13)`: Ground contact cushion (impact squash -> springy liftoff rebound, triggers ripples & sparks!)
+     * - `[0.13, 1.00)`: Parabolic gravity flight (`4 * u * (1 - u)` -> light, hang-time apex, brisk fall!)
+     */
+    fun computeBouncingNowOrbPhysics(cyclePhase: Float): NowOrbBounceState {
+        val p = ((cyclePhase % 1f) + 1f) % 1f
+        val contactEnd = 0.13f
+
+        val heightNorm: Float
+        val scaleX: Float
+        val scaleY: Float
+        if (p < contactEnd) {
+            // Smooth elastic ground compression peaking around p = 0.045, then snapping tall into launch
+            val c = p / contactEnd // 0..1
+            heightNorm = 0f
+            val squashEnv = kotlin.math.sin(kotlin.math.PI * c).toFloat()
+            val squash = squashEnv * 0.30f
+            scaleX = 1f + squash
+            scaleY = (1f - squash * 0.92f).coerceAtLeast(0.68f)
+        } else {
+            val u = ((p - contactEnd) / (1f - contactEnd)).coerceIn(0f, 1f)
+            // Pure parabolic gravity trajectory -> crisp hang-time at apex u = 0.5!
+            heightNorm = (4f * u * (1f - u)).coerceIn(0f, 1f)
+            // Vertical stretch near launch (u ~ 0.08) and just before touchdown (u ~ 0.92), round at apex
+            val speedMag = abs(1f - 2f * u) // 1 at launch/landing, 0 at apex
+            val stretch = speedMag * speedMag * 0.18f
+            scaleX = (1f - stretch * 0.65f).coerceAtLeast(0.84f)
+            scaleY = 1f + stretch
+        }
+
+        // Primary ground-impact ripple radiates immediately on touchdown (p: 0.0 -> 0.72)
+        val r1Raw = (p / 0.72f).coerceIn(0f, 1f)
+        val r1Ease = 1f - (1f - r1Raw) * (1f - r1Raw)
+        val r1Alpha = if (p < 0.72f) (1f - r1Raw) * (1f - r1Raw) * 0.85f else 0f
+
+        // Secondary softer harmonic water-ripple trails 0.12 phase behind (p: 0.12 -> 0.96)
+        val r2Raw = ((p - 0.12f) / 0.84f).coerceIn(0f, 1f)
+        val r2Ease = 1f - (1f - r2Raw) * (1f - r2Raw)
+        val r2Alpha = if (p in 0.12f..0.96f) (1f - r2Raw) * (1f - r2Raw) * 0.58f else 0f
+
+        // Crisp touchdown caustic flash peaks right at ground contact & decays smoothly over 0.24 phase
+        val flashRaw = (p / 0.24f).coerceIn(0f, 1f)
+        val flashAlpha = if (p < 0.24f) (1f - flashRaw) * (1f - flashRaw) else 0f
+
+        // Splash droplets burst upward & outward right after touchdown (p: 0.02 -> 0.54)
+        val spRaw = ((p - 0.02f) / 0.52f).coerceIn(0f, 1f)
+        val spAlpha = if (p in 0.02f..0.54f) (1f - spRaw) * (1f - spRaw) * 0.92f else 0f
+
+        return NowOrbBounceState(
+            heightNorm = heightNorm,
+            scaleX = scaleX,
+            scaleY = scaleY,
+            ripple1Progress = r1Ease,
+            ripple1Alpha = r1Alpha,
+            ripple2Progress = r2Ease,
+            ripple2Alpha = r2Alpha,
+            impactFlashAlpha = flashAlpha,
+            splashProgress = spRaw,
+            splashAlpha = spAlpha
+        )
     }
 
     /**

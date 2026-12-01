@@ -3862,19 +3862,19 @@ object StarBridgeGeometry {
         val safeZoom = zoomScale.coerceIn(0.32f, 2.50f)
 
         val baseMin = if (isVertical) {
-            max(88f * safeDensity, 0.165f * safeViewport)
+            max(84f * safeDensity, 0.155f * safeViewport)
         } else {
-            max(78f * safeDensity, 0.195f * safeViewport)
+            max(74f * safeDensity, 0.185f * safeViewport)
         }
         val shrinkBoost = if (safeZoom < 1f) {
-            1f + (1f - safeZoom) * 0.48f
+            1f + (1f - safeZoom) * 0.55f
         } else {
             1f
         }
         val minSpan = baseMin * shrinkBoost
 
         val stretchT = ((safeZoom - 1f) / 1.5f).coerceIn(0f, 1f)
-        val maxRatio = 0.78f - 0.16f * stretchT // 0.78 at <=1.0x -> 0.62 at 2.5x
+        val maxRatio = 1.08f - 0.16f * stretchT // 1.08 at <=1.0x -> 0.92 at 2.5x (hides macro, keeps local!)
         val maxSpan = max(safeViewport * maxRatio, minSpan * 1.45f)
 
         return ZoomAdaptiveBridgeFilterConfig(
@@ -3884,8 +3884,8 @@ object StarBridgeGeometry {
             lonelyMinSpanPx = 50f * safeDensity,
             viewportStartPx = viewportStartPx,
             viewportEndPx = viewportEndPx,
-            viewportEnclosurePadPx = 12f * safeDensity,
-            viewportEnclosureSpanRatio = 0.66f
+            viewportEnclosurePadPx = 24f * safeDensity,
+            viewportEnclosureSpanRatio = 0.95f
         )
     }
 
@@ -4026,6 +4026,37 @@ object StarBridgeGeometry {
                 if (!blockedByLargerOverlap && !blockedByCrossing) {
                     updatedStates[cand.arc.taskId] = ZoomAdaptiveSpanState.ACTIVE_BRIDGE
                     activeEntries.add(cand)
+                }
+            }
+        }
+
+        // Pass 2b: Viewport Local-Shortest Survival Guarantee (prevents 0-bridge empty screen at max zoom!):
+        // If NO surviving active bridge currently intersects the visible viewport, rescue the shortest 1–2
+        // local spans that have at least one endpoint visible (and span <= 2.35 × viewport) so zooming to
+        // maximum ALWAYS hides macro monsters while keeping local short/medium Star Bridges alive!
+        if (hasViewport) {
+            val vLo = visStart!!
+            val vHi = visEnd!!
+            val hasVisibleActive = entries.any { entry ->
+                updatedStates[entry.arc.taskId] == ZoomAdaptiveSpanState.ACTIVE_BRIDGE &&
+                    entry.hi >= vLo && entry.lo <= vHi
+            }
+            if (!hasVisibleActive) {
+                val maxRescueSpan = viewportSpan * 2.35f
+                val localHiddenCandidates = entries.filter { entry ->
+                    updatedStates[entry.arc.taskId] == ZoomAdaptiveSpanState.HIDDEN_WIDE &&
+                        entry.spanPx <= maxRescueSpan &&
+                        (entry.lo in vLo..vHi || entry.hi in vLo..vHi)
+                }.sortedWith(
+                    compareBy<SpanEntry> { it.spanPx }
+                        .thenBy { abs((it.lo + it.hi) * 0.5f - (vLo + vHi) * 0.5f) }
+                        .thenBy { it.arc.taskId }
+                )
+                var rescuedCount = 0
+                for (cand in localHiddenCandidates) {
+                    if (rescuedCount >= 2) break
+                    updatedStates[cand.arc.taskId] = ZoomAdaptiveSpanState.ACTIVE_BRIDGE
+                    rescuedCount++
                 }
             }
         }
