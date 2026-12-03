@@ -88,7 +88,7 @@ import com.waveline.timeline.domain.model.TimelineOrientationMode
 import com.waveline.timeline.domain.model.UrgencyCalculator
 import com.waveline.timeline.domain.model.WaveCurveStyle
 import com.waveline.timeline.domain.model.WaveSpanArcLayout
-import com.waveline.timeline.ui.components.Sculpted3DTimelineView
+import com.waveline.timeline.ui.components.Gl3DTimelineView
 import com.waveline.timeline.ui.components.SimultaneousClusterSheet
 import com.waveline.timeline.ui.components.TimelineLocatorSheet
 import com.waveline.timeline.ui.components.VerticalWaveTimelineView
@@ -545,7 +545,7 @@ fun TimelineScreen(
                     ) { surface ->
                         when (surface) {
                             ActiveTimelineSurface.SCULPTED_3D -> {
-                                Sculpted3DTimelineView(
+                                Gl3DTimelineView(
                                     layout = uiState.layout,
                                     curveStyle = prefs.curveStyle,
                                     nowMillis = uiState.nowMillis,
